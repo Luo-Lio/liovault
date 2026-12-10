@@ -1,0 +1,44 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "C4", "PIE", "SIM", "RUF"]
+ignore = [
+    # 中文全角标点会被当成“易混字符”，本项目文档与提示语全部是中文。
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    # 长行由人工控制；开启 E501 会与现有中文错误信息大量冲突。
+    "E501",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 工具脚本需要先把仓库根插入 sys.path，导入必然晚于语句。
+"tools/*.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["core", "collector", "host", "tools"]
+ignore_missing_imports = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+show_error_codes = true
+
+# 拆分后的请求处理器由多个 mixin 组合而成，mypy 看不到最终类的完整方法集；
+# 只在这些文件关闭 attr-defined，其余检查仍然生效。
+[[tool.mypy.overrides]]
+module = [
+    "host.server._api",
+    "host.server._static",
+    "host.server._panel",
+    "host.server._handler_base",
+]
+disable_error_code = ["attr-defined"]
+
+# 文件锁在 Windows 与 POSIX 上走不同分支，typeshed 只覆盖当前平台。
+[[tool.mypy.overrides]]
+module = ["core.library.locks", "host.single_instance"]
+disable_error_code = ["attr-defined"]

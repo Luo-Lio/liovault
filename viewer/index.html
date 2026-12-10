@@ -1,0 +1,813 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-motion="on" data-r18="masked">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark light" />
+<meta name="theme-color" content="#0b0b0c" />
+<title>LioVault</title>
+<link rel="icon" type="image/svg+xml" href="./app/assets/brand/liovault.svg?v=0.7.21" />
+<link rel="alternate icon" href="./app/assets/brand/liovault.ico?v=0.7.21" />
+<script src="./app/core/r18-early.js"></script>
+<link rel="stylesheet" href="./app/home.css" />
+<link rel="stylesheet" href="./app/home.ui.css" />
+<link rel="stylesheet" href="./app/core/batch-download.css" />
+<link rel="stylesheet" href="./app/core/resource-import.css" />
+<link rel="stylesheet" href="./app/core/notice.css" />
+</head>
+<body class="home-page">
+
+<a class="skip-link" href="#library">跳到片库</a>
+
+<div class="app">
+  <aside class="side">
+    <a class="brand" href="#/" id="brandLink" aria-label="LioVault 主页">
+      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" rx="15" fill="#12100e"/>
+        <circle cx="32" cy="32" r="21" fill="none" stroke="#e9a43c" stroke-width="4" stroke-linecap="round" stroke-dasharray="98 34" transform="rotate(-52 32 32)"/>
+        <path d="M32 18.5 L34.9 29.1 L45.5 32 L34.9 34.9 L32 45.5 L29.1 34.9 L18.5 32 L29.1 29.1 Z" fill="#f5efe4"/>
+      </svg>
+      <span class="brand-text"><span class="brand-name">LioVault</span></span>
+    </a>
+
+    <div class="side-head-game" id="sideHeadGame" hidden>
+      <button class="icon-btn" type="button" id="backHomeBtn" aria-label="返回片库">
+        <svg class="od-icon od-icon-17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15.5 10H4.5M9.2 5.3 4.5 10l4.7 4.7" />
+        </svg>
+      </button>
+      <span class="side-head-game-name od-truncate" id="sideHeadGameName">闪耀星骑士</span>
+      <button class="icon-btn" type="button" id="switchGamesBtn" aria-label="切换游戏" aria-haspopup="dialog">
+        <svg class="od-icon od-icon-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3.2" y="3.2" width="5.6" height="5.6" rx="1.2" />
+          <rect x="11.2" y="3.2" width="5.6" height="5.6" rx="1.2" />
+          <rect x="3.2" y="11.2" width="5.6" height="5.6" rx="1.2" />
+          <rect x="11.2" y="11.2" width="5.6" height="5.6" rx="1.2" />
+        </svg>
+      </button>
+    </div>
+
+    <nav class="side-nav" aria-label="主导航">
+      <button class="nav-item is-active" type="button" data-nav="library" data-target="library">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3.2" y="3.2" width="5.6" height="5.6" rx="1.2" />
+          <rect x="11.2" y="3.2" width="5.6" height="5.6" rx="1.2" />
+          <rect x="3.2" y="11.2" width="5.6" height="5.6" rx="1.2" />
+          <rect x="11.2" y="11.2" width="5.6" height="5.6" rx="1.2" />
+        </svg>
+        片库
+      </button>
+      <button class="nav-item" type="button" data-nav="settings" id="navSettings" hidden>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6.2h8.4M15.2 6.2H17M3 13.8h4.4M11.2 13.8H17" />
+          <circle cx="13.4" cy="6.2" r="1.8" />
+          <circle cx="9.4" cy="13.8" r="1.8" />
+        </svg>
+        设置
+      </button>
+      <button class="nav-item" type="button" id="navLogout" hidden>退出</button>
+    </nav>
+
+    <div class="side-games" role="group" aria-label="游戏切换">
+      <div class="side-games-head">
+        <span class="side-games-title">游戏</span>
+        <span class="side-games-count" id="sideGamesCount">3</span>
+      </div>
+      <ul class="side-games-list" id="sideGamesList"></ul>
+    </div>
+
+    <div class="side-foot">
+      <a class="side-feedback" data-issues href="https://github.com/Luo-Lio/liovault/issues" target="_blank" rel="noopener" title="反馈与建议" aria-label="反馈与建议">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4.4 4.6h11.2v8.1H9.1l-3.3 2.7v-2.7H4.4z" />
+          <path d="M7.2 7.6h5.6M7.2 10h3.8" />
+        </svg>
+        <span>反馈</span>
+      </a>
+      <span class="side-version" id="sideVersion">LioVault</span>
+      <button class="side-update" type="button" id="updateBtn" aria-haspopup="dialog" aria-controls="updatePrompt" aria-expanded="false" title="程序更新" hidden>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 3.6v8M6.6 8.4 10 11.8l3.4-3.4M4.2 15.6h11.6" />
+        </svg>
+        <span>更新</span>
+        <span class="side-update-dot" id="updateBadge" aria-hidden="true" hidden></span>
+      </button>
+    </div>
+  </aside>
+
+  <main class="main" id="top">
+    <div class="view-home" id="viewHome">
+      <header class="page-head">
+        <div class="page-head-text">
+          <h1>片库</h1>
+          <p class="page-lede" id="librarySummary">—</p>
+        </div>
+        <div class="page-actions">
+          <button class="icon-btn" type="button" id="tasksBtn" aria-label="下载任务" aria-haspopup="dialog" aria-controls="tasksDrawer" aria-expanded="false" hidden>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 3.6v8M6.6 8.4 10 11.8l3.4-3.4M4.2 15.6h11.6" />
+            </svg>
+            <span class="badge-count" id="tasksBadge" aria-hidden="true" hidden>0</span>
+          </button>
+          <button class="btn btn-primary" type="button" id="addBtn" aria-haspopup="dialog" aria-controls="appsDrawer" aria-expanded="false" hidden>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <path d="M10 4.4v11.2M4.4 10h11.2" />
+            </svg>
+            添加游戏
+          </button>
+        </div>
+      </header>
+
+      <section class="storage-strip" aria-labelledby="storageTitle">
+        <div class="storage-summary">
+          <span class="storage-kicker" id="storageTitle">存储占用<span class="storage-order">按占用降序</span></span>
+          <span class="storage-total"><span id="storageTotal">—</span><span class="storage-unit" id="storageUnit" hidden>GB</span></span>
+          <span class="storage-cap" id="storageCap">—</span>
+        </div>
+        <div class="storage-detail">
+          <div class="seg-bar" id="segBar" role="img" aria-label="各游戏占用比例，按体积降序"></div>
+          <ul class="legend" id="legend"></ul>
+        </div>
+      </section>
+
+      <section id="library" aria-labelledby="libraryTitle">
+        <div class="library-bar">
+          <div class="library-heading">
+            <h2 class="library-title" id="libraryTitle">游戏</h2>
+            <span class="library-count" id="libraryCount" aria-live="polite" aria-atomic="true">3 个游戏</span>
+          </div>
+          <div class="library-tools">
+            <label class="search">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <circle cx="9" cy="9" r="4.6" />
+                <path d="M12.6 12.6 16.4 16.4" />
+              </svg>
+              <input id="searchInput" name="search" type="search" placeholder="搜索游戏名称…" aria-label="搜索游戏名称" autocomplete="off" />
+              <kbd class="search-kbd" aria-hidden="true">/</kbd>
+            </label>
+            <div class="sort">
+              <button class="sort-btn" type="button" id="sortBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="排序方式：最近更新">
+                <span class="sort-value" id="sortValue">最近更新</span>
+                <svg class="sort-caret" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5.8 8.2 10 12.4l4.2-4.2" />
+                </svg>
+              </button>
+              <ul class="sort-menu" id="sortMenu" role="listbox" aria-label="排序方式" hidden>
+                <li class="sort-opt" role="option" tabindex="-1" data-value="updated" data-label="最近更新" aria-selected="true">
+                  <span class="sort-opt-label">最近更新</span>
+                  <svg class="od-icon sort-tick od-icon-14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 10.4 8.2 13.8 15.2 6.4" /></svg>
+                </li>
+                <li class="sort-opt" role="option" tabindex="-1" data-value="size" data-label="占用从大到小" aria-selected="false">
+                  <span class="sort-opt-label">占用从大到小</span>
+                  <svg class="od-icon sort-tick od-icon-14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 10.4 8.2 13.8 15.2 6.4" /></svg>
+                </li>
+                <li class="sort-opt" role="option" tabindex="-1" data-value="name" data-label="名称" aria-selected="false">
+                  <span class="sort-opt-label">名称</span>
+                  <svg class="od-icon sort-tick od-icon-14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 10.4 8.2 13.8 15.2 6.4" /></svg>
+                </li>
+              </ul>
+            </div>
+            <div class="view-toggle" role="group" aria-label="显示方式">
+              <button class="view-btn is-active" type="button" data-view="grid" aria-pressed="true" aria-label="网格视图">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3.4" y="3.4" width="5.2" height="5.2" rx="1" />
+                  <rect x="11.4" y="3.4" width="5.2" height="5.2" rx="1" />
+                  <rect x="3.4" y="11.4" width="5.2" height="5.2" rx="1" />
+                  <rect x="11.4" y="11.4" width="5.2" height="5.2" rx="1" />
+                </svg>
+              </button>
+              <button class="view-btn" type="button" data-view="list" aria-pressed="false" aria-label="列表视图">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                  <path d="M3.4 5.4h13.2M3.4 10h13.2M3.4 14.6h13.2" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="game-grid" id="gameGrid">
+          <a class="game" href="/tskx" data-game="闪耀星骑士" data-game-id="tskx" data-import="true" data-slug="shining-knight" aria-label="进入闪耀星骑士" hidden>
+            <span class="cover cover-sk">
+              <span class="cover-tag">TWINKLE STAR KNIGHTS X</span>
+              <span class="cover-sk-logo" aria-hidden="true"></span>
+              <img class="cover-icon" src="app/assets/games/tskx/icon.png" alt="" width="64" height="64" loading="lazy" />
+              <span class="cover-foot"><span class="cover-name">闪耀星骑士</span><span class="cover-rule" aria-hidden="true"></span></span>
+            </span>
+            <span class="game-body">
+              <span class="game-name-inline">闪耀星骑士</span>
+              <span class="game-stats">
+                <span class="stat"><span class="stat-num">—</span><span class="stat-cap">剧情</span></span>
+                <span class="stat"><span class="stat-num">—</span><span class="stat-cap">角色</span></span>
+                <span class="game-size">—</span>
+              </span>
+              <span class="game-foot">
+                <span class="game-meta">更新于 —</span>
+                <span class="game-actions">
+                  <span class="game-flag" hidden></span>
+                  <button class="game-more" type="button" hidden>卸载</button>
+                  <span class="game-go" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10h10.5M11 5.8 15.2 10 11 14.2" /></svg>
+                  </span>
+                </span>
+              </span>
+            </span>
+          </a>
+
+          <a class="game" href="/aoharu" data-game="青春女友" data-game-id="aoharu" data-import="true" data-slug="aoharu" aria-label="进入青春女友场景档案" hidden>
+            <span class="cover cover-ao">
+              <span class="cover-tag">AOHARU KANOJO X</span>
+              <span class="cover-tag-inline"><span class="tag tag-info">场景档案</span></span>
+              <img class="cover-icon" src="app/assets/games/aoharu/icon.png" alt="" width="64" height="64" loading="lazy" />
+              <span class="cover-foot"><span class="cover-name">青春女友</span><span class="cover-rule" aria-hidden="true"></span></span>
+            </span>
+            <span class="game-body">
+              <span class="game-name-inline">青春女友</span>
+              <span class="game-stats">
+                <span class="stat"><span class="stat-num">—</span><span class="stat-cap">剧情</span></span>
+                <span class="stat"><span class="stat-num">—</span><span class="stat-cap">角色</span></span>
+                <span class="game-size">—</span>
+              </span>
+              <span class="game-foot">
+                <span class="game-meta">更新于 —</span>
+                <span class="game-actions">
+                  <span class="game-flag" hidden></span>
+                  <button class="game-more" type="button" hidden>卸载</button>
+                  <span class="game-go" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10h10.5M11 5.8 15.2 10 11 14.2" /></svg>
+                  </span>
+                </span>
+              </span>
+            </span>
+          </a>
+
+          <a class="game" href="/dotabyss" data-game="像素深渊" data-game-id="dotabyss" data-import="true" data-slug="dotabyss" aria-label="进入像素深渊剧情放映厅" hidden>
+            <span class="cover cover-da">
+              <span class="cover-tag">DOTABYSS</span>
+              <span class="cover-da-logo" aria-hidden="true"></span>
+              <img class="cover-icon" src="app/assets/games/dotabyss/icon.ico" alt="" width="64" height="64" loading="lazy" />
+              <span class="cover-foot"><span class="cover-name">像素深渊</span><span class="cover-rule" aria-hidden="true"></span></span>
+            </span>
+            <span class="game-body">
+              <span class="game-name-inline">像素深渊</span>
+              <span class="game-stats">
+                <span class="stat"><span class="stat-num">—</span><span class="stat-cap">剧情</span></span>
+                <span class="stat"><span class="stat-num">—</span><span class="stat-cap">角色</span></span>
+                <span class="game-size">—</span>
+              </span>
+              <span class="game-foot">
+                <span class="game-meta">更新于 —</span>
+                <span class="game-actions">
+                  <span class="game-flag" hidden></span>
+                  <button class="game-more" type="button" hidden>卸载</button>
+                  <span class="game-go" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10h10.5M11 5.8 15.2 10 11 14.2" /></svg>
+                  </span>
+                </span>
+              </span>
+            </span>
+          </a>
+        </div>
+
+        <div class="library-empty" id="libraryEmpty" role="status" aria-labelledby="libraryEmptyTitle" hidden>
+          <div class="library-empty-copy">
+            <h3 id="libraryEmptyTitle">还没有安装游戏插件</h3>
+            <p>在线插件仓库是主入口；离线时也可以在设置中导入同源签名包。</p>
+          </div>
+          <button class="btn btn-primary" type="button" id="browsePlugins" hidden>浏览插件</button>
+        </div>
+
+        <p class="grid-empty" id="gridEmpty" hidden>
+          没有名称匹配的游戏。
+          <button class="link-btn" type="button" id="clearSearch">清除搜索</button>
+        </p>
+      </section>
+    </div>
+
+    <div class="view-game" id="viewGame" hidden>
+      <div id="legacyGame" hidden>
+        <p class="game-crumb">
+          <a href="#/">片库</a>
+          <span aria-hidden="true">/</span>
+          <span id="gameCrumbName">游戏</span>
+        </p>
+        <header class="game-head">
+          <span class="game-mark" id="gameMark" aria-hidden="true">像</span>
+          <div class="game-head-text">
+            <h1 id="gameTitle" tabindex="-1">游戏</h1>
+            <p class="game-sub" id="gameSub"></p>
+          </div>
+        </header>
+        <section class="game-facts" aria-label="素材概况">
+          <div class="fact"><span class="fact-num" id="factVideos">—</span><span class="fact-cap">剧情</span></div>
+          <div class="fact"><span class="fact-num" id="factIllust">—</span><span class="fact-cap">角色</span></div>
+          <div class="fact"><span class="fact-num od-nowrap"><span id="factSize">—</span><span class="fact-unit">GB</span></span><span class="fact-cap">占用</span></div>
+          <div class="fact"><span class="fact-num" id="factUpdated">—</span><span class="fact-cap">最近更新</span></div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- 添加游戏 -->
+<div class="scrim" id="appsScrim" hidden></div>
+<div class="modal apps-modal" id="appsDrawer" role="dialog" aria-modal="true" aria-labelledby="appsDrawerTitle" hidden>
+  <div class="modal-head">
+    <div>
+      <h2 id="appsDrawerTitle">添加游戏</h2>
+      <p id="appsIntro">游戏以插件形式提供。未安装的游戏可直接「添加」；安装、更新或移除插件请到设置 → 插件。</p>
+    </div>
+    <button class="modal-close" type="button" id="appsDrawerClose" aria-label="关闭添加游戏">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" /></svg>
+    </button>
+  </div>
+  <div class="apps-body">
+    <div class="apps-note" id="appsNote" hidden></div>
+    <p class="apps-loading" id="appsLoading" role="status">正在读取应用列表…</p>
+    <p class="apps-error" id="appsError" role="alert" hidden></p>
+    <button class="btn btn-quiet apps-retry" type="button" id="appsRetry" hidden>重新读取</button>
+    <ul class="apps-list" id="appsList" aria-label="应用列表"></ul>
+    <p class="apps-empty" id="appsEmpty" hidden>没有可添加的游戏。游戏插件可以在设置 → 插件中安装或更新。</p>
+    <div class="apps-foot">
+      <p>目录已就绪的游戏可以直接打开或「按需下载」；「下载全部资源」才会一次补齐。未安装的显示「添加」并开始下载，暂时不能安装的条目会在下方写明原因。</p>
+      <button class="btn btn-quiet" type="button" id="appsManagePlugins">管理游戏插件</button>
+    </div>
+  </div>
+</div>
+
+<!-- 下载任务 -->
+<div class="scrim" id="tasksScrim" hidden></div>
+<div class="modal tasks-modal" id="tasksDrawer" role="dialog" aria-modal="true" aria-labelledby="tasksDrawerTitle" hidden>
+  <div class="modal-head">
+    <div>
+      <h2 id="tasksDrawerTitle">下载任务</h2>
+      <p>按游戏分组。进行中的任务可以取消；已结束的记录按保留期自动清理。</p>
+    </div>
+    <button class="modal-close" type="button" id="tasksDrawerClose" aria-label="关闭下载任务">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" /></svg>
+    </button>
+  </div>
+  <div class="tasks-config">
+    <label>下载并发
+      <span class="help" tabindex="0" data-tip="同时下载的文件数。数值越高通常越快，但会占用更多带宽和连接数；家用网络建议 8–16，资源站 CDN 在 32 以上可能降速。修改后对之后开始的任务生效。">?</span>
+      <input class="number-input" id="tasksWorkers" name="downloadWorkers" type="number" min="1" max="32" step="1" inputmode="numeric" placeholder="16" autocomplete="off" aria-label="下载并发" />
+      <button class="btn btn-quiet" type="button" id="tasksWorkersSave">保存</button>
+    </label>
+    <label>任务记录保留
+      <span class="help" tabindex="0" data-tip="到期自动清理；只删除记录，不删除已下载的文件。">?</span>
+      <select class="select" id="tasksRetention" aria-label="任务记录保留">
+        <option value="3">3 天</option>
+        <option value="7" selected>7 天</option>
+        <option value="30">30 天</option>
+      </select>
+    </label>
+  </div>
+  <div class="tasks-toolbar">
+    <p id="tasksSummary">—</p>
+    <span class="mono" id="tasksRetentionNote">自动清理：7 天</span>
+  </div>
+  <div class="tasks-body">
+    <div id="taskList"></div>
+    <p class="tasks-empty" id="tasksEmpty" role="status" hidden>还没有任务记录</p>
+  </div>
+</div>
+
+<!-- 设置 -->
+<div class="scrim" id="drawerScrim" hidden></div>
+<div class="modal settings-modal" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" hidden>
+  <div class="modal-head">
+    <div><h2 id="drawerTitle">设置</h2><p>外观、存储、下载、插件与连接。修改会直接保存在本机。</p></div>
+    <button class="modal-close" type="button" id="drawerClose" aria-label="关闭设置">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" /></svg>
+    </button>
+  </div>
+  <div class="settings-body">
+    <nav class="settings-nav" aria-label="设置分类">
+      <button class="is-active" type="button" data-tab="general">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.2h8.4M15.2 6.2H17M3 13.8h4.4M11.2 13.8H17" /><circle cx="13.4" cy="6.2" r="1.8" /><circle cx="9.4" cy="13.8" r="1.8" /></svg>
+        通用
+      </button>
+      <button type="button" data-tab="appearance">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.4v1.9M10 15.7v1.9M2.4 10h1.9M15.7 10h1.9" /></svg>
+        外观
+      </button>
+      <button type="button" data-tab="download">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.6v8M6.6 8.4 10 11.8l3.4-3.4M4.2 15.6h11.6" /></svg>
+        下载
+      </button>
+      <button type="button" data-tab="storage">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 5.6h13.6v8.8H3.2z" /><path d="M3.2 9.2h13.6M6.4 11.2h.2" /></svg>
+        存储
+      </button>
+      <button type="button" data-tab="update">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 8.4A6.1 6.1 0 1 0 16.1 11.4" /><path d="M16 4.2v4.4h-4.4" /></svg>
+        更新
+      </button>
+      <button type="button" data-tab="plugins">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.2 3.2v2.1a1.8 1.8 0 1 1-3.6 0V3.2H2.8v6.1h2.1a1.8 1.8 0 1 1 0 3.6H2.8v4h5.1v-2.1a1.8 1.8 0 1 1 3.6 0v2.1h5.7v-5.1h-2.1a1.8 1.8 0 1 1 0-3.6h2.1V3.2h-5.1v2.1a1.8 1.8 0 1 1-3.6 0V3.2z" /></svg>
+        插件
+      </button>
+      <button type="button" data-tab="connection">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 10a6.8 6.8 0 0 1 13.6 0M6.2 10a3.8 3.8 0 0 1 7.6 0" /><circle cx="10" cy="13.4" r="1.2" fill="currentColor" stroke="none" /></svg>
+        连接
+      </button>
+      <button type="button" data-tab="about">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7" /><path d="M10 9v4.4M10 6.5v.2" /></svg>
+        关于
+      </button>
+    </nav>
+    <div class="settings-content">
+      <section class="settings-section" data-panel="general">
+        <h3>通用</h3>
+        <p>这些开关只影响本机界面，不会改变库里的资源。</p>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">R18 内容遮罩</span><span class="setting-help">所有页面的 R18 封面与预览都会遮罩；关闭后立即显示原图。</span></div>
+          <button class="switch" type="button" id="r18Switch" role="switch" aria-checked="true" aria-label="R18 内容遮罩"><span class="switch-knob" aria-hidden="true"></span></button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">减少动态效果</span><span class="setting-help">关闭主题过渡、卡片悬停位移与弹窗入场动画。</span></div>
+          <button class="switch" type="button" id="motionSwitch" role="switch" aria-checked="false" aria-label="减少动态效果"><span class="switch-knob" aria-hidden="true"></span></button>
+        </div>
+      </section>
+
+      <section class="settings-section" data-panel="appearance" hidden>
+        <h3>外观</h3>
+        <p>选择界面主题。切换时会有一段短过渡，减少动态效果时直接切换。</p>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">主题</span><span class="setting-help">深色适合夜间与共享屏幕；浅色适合白天。</span></div>
+          <div class="segmented" role="group" aria-label="主题">
+            <button type="button" data-theme-choice="dark" aria-pressed="true">深色</button>
+            <button type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section" data-panel="download" hidden>
+        <h3>下载</h3>
+        <p>下载与清理的默认值。任务开始后再改并发，只对下一个任务生效。</p>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">下载并发 <span class="help" tabindex="0" data-tip="同时下载的文件数。数值越高通常越快，但会占用更多带宽和连接数；家用网络建议 8–16，资源站 CDN 在 32 以上可能降速。">?</span></span>
+            <span class="setting-help">范围 1–32，默认 16。</span>
+          </div>
+          <div class="setting-inline">
+            <input class="number-input" id="settingsWorkers" type="number" min="1" max="32" value="16" aria-label="下载并发" />
+            <button class="btn btn-quiet" type="button" id="settingsWorkersSave">保存</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">已完成任务保留 <span class="help" tabindex="0" data-tip="到期自动清理；只删除记录，不删除已下载的文件。">?</span></span>
+            <span class="setting-help">超过保留天数的终态任务记录会清理。</span>
+          </div>
+          <select class="select" id="settingsRetention" aria-label="已完成任务保留">
+            <option value="3">3 天</option>
+            <option value="7" selected>7 天</option>
+            <option value="30">30 天</option>
+          </select>
+        </div>
+        <p class="settings-note" id="settingsDownloadHint" role="status"></p>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">下载任务</span><span class="setting-help">查看进度、取消任务或查看失败原因。</span></div>
+          <button class="btn btn-quiet" type="button" data-open-tasks>打开下载任务</button>
+        </div>
+      </section>
+
+      <section class="settings-section" data-panel="storage" hidden>
+        <h3>存储位置</h3>
+        <p>库根目录只存游戏资源；设置、任务记录和日志仍在系统用户目录。</p>
+        <div class="path-box">
+          <span class="path-label">当前库位置</span>
+          <code class="path-value" id="storagePath">读取中…</code>
+          <div class="path-meta" id="storageMeta">—</div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">迁移到新位置</span><span class="setting-help">把当前资源复制到新目录，校验后切换；旧目录保留，确认无误后可手动删除。设置与任务记录不迁移。</span></div>
+          <button class="btn btn-quiet" type="button" id="storageMigrateBtn">迁移…</button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">导入已有资源目录</span><span class="setting-help">接管一个已有库的资源目录；只读取资源，不导入设置、任务记录和登录凭证。</span></div>
+          <button class="btn btn-quiet" type="button" id="storageAdoptBtn">选择目录…</button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">打开所在文件夹</span><span class="setting-help">在文件资源管理器中查看当前库目录。</span></div>
+          <button class="btn btn-quiet" type="button" id="storageOpenBtn">打开</button>
+        </div>
+        <p class="settings-note" id="storageJobNote" role="status">迁移期间不要关闭程序；移动大库可能需要几分钟。迁移和导入都只处理资源，不动设置与任务记录。</p>
+      </section>
+
+      <section class="settings-section settings-update" data-panel="update" hidden>
+        <h3>程序更新</h3>
+        <p>只更新 LioVault 程序本体，不处理游戏资源。检查与安装仅限本机。</p>
+
+        <div class="update-banner" id="settingsUpdateBanner" hidden>
+          <span class="update-banner-icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 3.2v8.2M6.4 7.8 10 11.4l3.6-3.6M4.2 16.2h11.6" />
+            </svg>
+          </span>
+          <span class="update-banner-text">
+            <strong id="settingsUpdateBannerText">有新版本</strong>
+            <span>下载完成后即可安装，安装时程序会重启。</span>
+          </span>
+          <button class="btn btn-solid" type="button" id="settingsUpdateOpen">更新</button>
+        </div>
+
+        <dl class="about-list">
+          <div class="about-row"><dt>当前版本</dt><dd id="settingsVersion">—</dd></div>
+          <div class="about-row"><dt>状态</dt><dd id="settingsUpdateState">正在读取…</dd></div>
+          <div class="about-row"><dt>上次检查</dt><dd id="settingsUpdateChecked">—</dd></div>
+        </dl>
+
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">检查更新</span>
+            <span class="setting-help">从发布页读取版本信息；结果缓存 10 分钟，不会自动下载。</span>
+          </div>
+          <button class="btn btn-quiet" type="button" id="settingsUpdateCheck">检查更新</button>
+        </div>
+
+        <p class="uc-error" id="settingsUpdateError" role="alert" hidden></p>
+
+        <div class="uc-progress" id="settingsUpdateProgress" hidden>
+          <div class="uc-progress-head">
+            <span id="settingsUpdateProgressText">正在下载…</span>
+            <span class="uc-progress-pct" id="settingsUpdateProgressPct">—</span>
+          </div>
+          <progress class="uc-progress-bar" id="settingsUpdateProgressBar" max="100" value="0" aria-label="下载进度"></progress>
+        </div>
+
+        <p class="uc-busy" id="settingsUpdateInstalling" role="status" hidden>正在安装，页面会短暂断开。</p>
+        <p class="uc-note" id="settingsUpdateLastResult" hidden></p>
+
+        <div class="settings-update-notes" id="settingsUpdateNotesWrap" hidden>
+          <div class="update-notes-head">
+            <h4 class="uc-subhead" id="settingsUpdateNotesTitle">更新内容</h4>
+            <a class="uc-link" id="settingsUpdateRelease" href="#" target="_blank" rel="noopener" hidden>发布页 ↗</a>
+          </div>
+          <div class="uc-notes" id="settingsUpdateNotes"></div>
+        </div>
+
+        <div class="settings-update-actions">
+          <button class="btn btn-solid" type="button" id="settingsUpdateAction" hidden>下载更新</button>
+          <button class="btn btn-quiet" type="button" id="settingsUpdateRollback" hidden>回滚上一版</button>
+        </div>
+        <p class="uc-rollback-note" id="settingsUpdateRollbackNote" role="status" hidden></p>
+        <p class="uc-meta" id="settingsUpdateMeta" hidden></p>
+        <p class="settings-note">程序更新源由构建常量 core/identity.py 的 REPOSITORY 决定；改过的构建可能停用更新通道，需要回到发布页重新下载。</p>
+      </section>
+
+      <section class="settings-section" data-panel="plugins" hidden>
+        <h3>游戏插件</h3>
+        <p>插件从在线仓库发现、安装与更新；已安装版本可离线使用。安装、更新或移除后立即生效，正在打开的游戏页刷新后即可使用新版本。</p>
+
+        <div class="plugin-repo" id="settingsPluginRepo" role="status" aria-live="polite">正在读取在线仓库…</div>
+
+        <div class="setting-row plugin-toolbar">
+          <div class="plugin-toolbar-actions">
+            <button class="btn btn-quiet" type="button" id="settingsPluginRefresh" aria-label="刷新插件列表">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 8.4A6.1 6.1 0 1 0 16.1 11.4" /><path d="M16 4.2v4.4h-4.4" /></svg>
+              <span id="settingsPluginRefreshLabel">刷新</span>
+            </button>
+          </div>
+        </div>
+        <p class="settings-note plugin-local-note" id="settingsPluginLocalNote" role="status" hidden>插件管理只允许在本机操作。</p>
+        <p class="settings-note plugin-operation-note" id="settingsPluginNote" role="status" aria-live="polite" hidden></p>
+        <ul class="plugin-errors" id="settingsPluginErrors" aria-label="插件问题" aria-live="polite" hidden></ul>
+        <p class="plugin-list-state" id="settingsPluginListState" role="status">打开此页后读取插件列表。</p>
+        <ul class="plugin-list" id="settingsPluginList" aria-label="游戏插件列表" aria-busy="false"></ul>
+        <div class="setting-row plugin-toolbar plugin-offline-import">
+          <div class="setting-text">
+            <span class="setting-name">离线导入</span>
+            <span class="setting-help">只接受插件仓库同源签名包；未签名、第三方签名或被修改的包会被拒绝。</span>
+          </div>
+          <button class="btn btn-quiet" type="button" id="settingsPluginInstall" aria-label="离线导入插件包">离线导入…</button>
+        </div>
+      </section>
+
+      <section class="settings-section" data-panel="connection" hidden>
+        <h3>连接</h3>
+        <p>默认只允许本机访问。开启局域网后，手机等设备可以用访问密码或配对码登录并浏览片库。管理操作仅限本机。</p>
+        <p class="settings-note">手机和电脑必须能互相访问同一局域网。路由器的访客网络、AP 隔离或无线客户端隔离，电脑上的 VPN、企业安全客户端和防火墙，都可能让二维码地址打不开。多网卡或 VPN 环境会列出多个地址，换一个能打开的地址试试。</p>
+
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">局域网访问</span>
+            <span class="setting-help">允许同一网络下的设备打开片库。开启前需要先设置访问密码或配对设备。</span>
+          </div>
+          <button class="switch" id="settingsLanSwitch" type="button" role="switch" aria-checked="false" aria-label="局域网访问" disabled>
+            <span class="switch-knob" aria-hidden="true"></span>
+          </button>
+        </div>
+        <dl class="conn-facts">
+          <div><dt>端口</dt><dd id="settingsPort">—</dd></div>
+          <div><dt>绑定地址</dt><dd id="settingsBind">—</dd></div>
+        </dl>
+        <p class="settings-note" id="settingsLanStatus" role="status">正在读取服务信息…</p>
+
+        <div class="conn-grid">
+          <div class="conn-block conn-address">
+            <h4>访问地址</h4>
+            <div class="conn-url-row">
+              <code class="conn-url" id="settingsAddress" translate="no">读取中…</code>
+              <button class="btn btn-quiet" type="button" id="settingsCopyAddress">复制地址</button>
+            </div>
+            <p class="settings-note" id="settingsLanNote" hidden>其他局域网地址</p>
+            <ul class="conn-urls" id="settingsLanUrls" hidden></ul>
+            <figure class="conn-qr">
+              <img id="settingsQr" alt="扫码打开片库" width="132" height="132" hidden />
+              <figcaption id="settingsQrNote">扫描二维码在手机上打开片库</figcaption>
+            </figure>
+          </div>
+
+          <div class="conn-block">
+            <h4>访问密码</h4>
+            <p class="conn-state" id="settingsPasswordState">正在读取…</p>
+            <form class="conn-form" id="settingsPasswordForm" novalidate>
+              <label class="conn-field" for="settingsPasswordNew">
+                <span>新密码</span>
+                <input id="settingsPasswordNew" name="password" type="password" autocomplete="new-password" minlength="6" placeholder="至少 6 位" />
+              </label>
+              <label class="conn-field" for="settingsPasswordConfirm">
+                <span>再输一次</span>
+                <input id="settingsPasswordConfirm" name="confirm" type="password" autocomplete="new-password" minlength="6" />
+              </label>
+              <button class="btn btn-primary" type="submit" id="settingsPasswordSave">设置密码</button>
+            </form>
+            <p class="settings-note" id="settingsPasswordStatus" role="status"></p>
+          </div>
+
+          <div class="conn-block">
+            <h4>配对码</h4>
+            <p class="conn-hint">给手机等新设备用。生成后在手机打开局域网地址的 /login 输入，10 分钟内有效，只能用一次。</p>
+            <button class="btn btn-quiet" type="button" id="settingsPairingCreate">生成配对码</button>
+            <div class="conn-pairing" id="settingsPairingBox" hidden>
+              <code class="conn-pairing-code" id="settingsPairingCode" translate="no">—</code>
+              <div class="conn-pairing-meta">
+                <span id="settingsPairingExpiry">—</span>
+                <button class="btn btn-quiet" type="button" id="settingsPairingCopy">复制</button>
+              </div>
+              <p class="conn-hint" id="settingsPairingHint"></p>
+            </div>
+            <p class="settings-note" id="settingsPairingStatus" role="status"></p>
+          </div>
+
+          <div class="conn-block">
+            <div class="conn-block-head">
+              <h4>已配对设备</h4>
+              <span class="conn-state" id="settingsAuthSummary">正在读取…</span>
+            </div>
+            <ul class="conn-devices" id="settingsDeviceList" aria-label="已配对设备"></ul>
+            <p class="conn-empty" id="settingsDeviceEmpty" role="status">还没有已配对的设备</p>
+          </div>
+        </div>
+
+        <div class="setting-row conn-session">
+          <div class="setting-text">
+            <span class="setting-name">当前会话</span>
+            <span class="setting-help" id="settingsSessionHint">局域网设备需要重新登录时，可以从这里退出。</span>
+          </div>
+          <button class="btn btn-quiet" type="button" id="settingsLogoutBtn">退出登录</button>
+        </div>
+        <p class="settings-note" id="settingsLogoutStatus" role="status"></p>
+      </section>
+
+      <section class="settings-section" data-panel="about" hidden>
+        <h3>关于</h3>
+        <p>版本、许可证与支持入口。</p>
+        <dl class="about-list">
+          <div class="about-row"><dt>版本</dt><dd id="settingsAboutVersion">—</dd></div>
+          <div class="about-row"><dt>许可证</dt><dd>MIT</dd></div>
+          <div class="about-row"><dt>获取方式</dt><dd>GitHub 免费发布</dd></div>
+        </dl>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">项目主页</span><span class="setting-help">发布页、源码与问题反馈。</span></div>
+          <a class="btn btn-quiet" id="settingsRepoLink" href="https://github.com/Luo-Lio/liovault" target="_blank" rel="noopener">打开</a>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">诊断包</span><span class="setting-help">包含日志、版本与库状态；局域网地址会脱敏。</span></div>
+          <a class="btn btn-quiet" href="/api/diagnostics">导出</a>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text"><span class="setting-name">免责声明</span><span class="setting-help">免费开源、资源版权与第三方兼容边界的完整说明；可随时重新查看。</span></div>
+          <button class="btn btn-quiet" type="button" id="settingsDisclaimer">查看</button>
+        </div>
+        <p class="settings-note">LioVault 以 MIT 许可证开源，免费提供。如果你是从卖家手里付费拿到的副本，建议向卖家申请退款；付费副本的来源和改动情况作者无法确认，可能存在被修改、无法更新或夹带其他内容的风险。</p>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- 移动端切换游戏 -->
+<div class="scrim" id="sheetScrim" hidden></div>
+<div class="sheet" id="gameSheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+  <div class="sheet-head">
+    <h2 id="sheetTitle">切换游戏</h2>
+    <button class="icon-btn" type="button" id="sheetClose" aria-label="关闭切换列表">
+      <svg class="od-icon od-icon-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" />
+      </svg>
+    </button>
+  </div>
+  <label class="search sheet-search">
+    <span class="search-icon" aria-hidden="true">
+      <svg class="od-icon od-icon-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="4.6" /><path d="M12.6 12.6 16.4 16.4" /></svg>
+    </span>
+    <input id="sheetSearch" name="sheetSearch" type="search" placeholder="搜索游戏名称…" aria-label="搜索游戏名称" autocomplete="off" />
+  </label>
+  <ul class="sheet-list" id="sheetList" aria-label="游戏列表"></ul>
+  <p class="sheet-empty" id="sheetEmpty" hidden>没有匹配的游戏。</p>
+</div>
+
+<div class="help-tip" id="helpTip" role="tooltip" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<!-- 卸载确认 -->
+<div class="scrim" id="uninstallScrim" hidden></div>
+<div class="dialog" id="uninstallDialog" role="dialog" aria-modal="true" aria-labelledby="uninstallTitle" hidden>
+  <h2 id="uninstallTitle">卸载游戏</h2>
+  <p class="dialog-lede" id="uninstallLede"></p>
+  <p class="dialog-note" id="uninstallNote"></p>
+  <div class="dialog-actions">
+    <button class="btn btn-ghost" type="button" id="uninstallCancel">取消</button>
+    <button class="btn btn-danger" type="button" id="uninstallConfirm">确认卸载</button>
+  </div>
+</div>
+
+<!-- 首次使用免责声明：只弹一次，之后改为右下角短提示 -->
+<div class="scrim" id="disclaimerScrim" hidden></div>
+<div class="dialog disclaimer-dialog" id="disclaimerDialog" role="dialog" aria-modal="true" aria-labelledby="disclaimerTitle" aria-describedby="disclaimerLede" hidden>
+  <h2 id="disclaimerTitle">免责声明</h2>
+  <p class="dialog-lede" id="disclaimerLede">LioVault 免费开源，只整理本机已有的资源。使用前请先确认以下边界。</p>
+  <ul class="disclaimer-points" id="disclaimerPoints"></ul>
+  <p class="dialog-note">这段说明只弹一次；之后每次启动会在窗口右下角显示一条短提示，点提示里的「查看免责声明」可以重新打开。设置 → 关于也随时可以查看全文。</p>
+  <div class="dialog-actions">
+    <button class="btn btn-solid" type="button" id="disclaimerAccept">我已了解</button>
+  </div>
+</div>
+
+<!-- 程序更新弹窗：侧栏更新图标与设置页共用同一份状态 -->
+<div class="scrim" id="updatePromptScrim" hidden></div>
+<div class="dialog update-modal" id="updatePrompt" role="dialog" aria-modal="true" aria-labelledby="updatePromptTitle" aria-describedby="updatePromptLede" hidden>
+  <div class="update-modal-head">
+    <span class="update-modal-icon" aria-hidden="true">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 3.2v8.2M6.4 7.8 10 11.4l3.6-3.6M4.2 16.2h11.6" />
+      </svg>
+    </span>
+    <div class="update-modal-titles">
+      <h2 id="updatePromptTitle">有可用更新</h2>
+      <div class="update-prompt-versions" id="updatePromptVersions">
+        <span class="update-prompt-version" id="updatePromptCurrent">—</span>
+        <span class="update-prompt-arrow" aria-hidden="true">→</span>
+        <span class="update-prompt-version is-next" id="updatePromptNext">—</span>
+      </div>
+    </div>
+    <button class="modal-close update-modal-close" type="button" id="updatePromptClose" aria-label="关闭更新提示">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" />
+      </svg>
+    </button>
+  </div>
+  <p class="update-modal-lede" id="updatePromptLede"></p>
+  <p class="uc-warn" id="updatePromptWarn" role="alert" hidden>这次更新被标记为破坏性更新，安装前请先完成正在进行的采集或更新任务。</p>
+  <div class="uc-notes-wrap update-modal-notes" id="updatePromptNotesWrap">
+    <div class="uc-notes-head">
+      <span class="uc-notes-version" id="updatePromptNotesVersion"></span>
+      <span class="uc-notes-date" id="updatePromptNotesDate"></span>
+    </div>
+    <div class="uc-notes" id="updatePromptNotes"></div>
+  </div>
+  <p class="uc-error" id="updatePromptError" role="alert" hidden></p>
+  <div class="uc-progress" id="updatePromptProgress" hidden>
+    <div class="uc-progress-head">
+      <span id="updatePromptProgressText">正在下载…</span>
+      <span class="uc-progress-pct" id="updatePromptProgressPct">—</span>
+    </div>
+    <progress class="uc-progress-bar" id="updatePromptProgressBar" max="100" value="0" aria-label="下载进度"></progress>
+  </div>
+  <p class="uc-busy" id="updatePromptInstalling" role="status" hidden>正在安装，页面会短暂断开。</p>
+  <div class="update-modal-foot">
+    <a class="update-modal-link" id="updatePromptRelease" href="#" target="_blank" rel="noopener" hidden>查看发布页</a>
+    <div class="update-modal-actions">
+      <button class="btn btn-ghost" type="button" id="updatePromptLater">稍后</button>
+      <button class="btn btn-solid" type="button" id="updatePromptDownload">下载更新</button>
+    </div>
+  </div>
+</div>
+
+<!-- 程序更新安装/回滚确认 -->
+<div class="scrim" id="ucDialogScrim" hidden></div>
+<div class="dialog uc-dialog" id="ucDialog" role="alertdialog" aria-modal="true" aria-labelledby="ucDialogTitle" aria-describedby="ucDialogLede" hidden>
+  <h2 id="ucDialogTitle">安装更新</h2>
+  <p class="dialog-lede" id="ucDialogLede"></p>
+  <p class="dialog-note" id="ucDialogNote"></p>
+  <p class="uc-error" id="ucDialogError" role="alert" hidden></p>
+  <div class="dialog-actions">
+    <button class="btn btn-ghost" type="button" id="ucDialogCancel">取消</button>
+    <button class="btn btn-solid" type="button" id="ucDialogConfirm">确认安装</button>
+  </div>
+</div>
+
+<script type="module" src="./app/home.js"></script>
+</body>
+</html>

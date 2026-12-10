@@ -1,0 +1,4 @@
+-r requirements-optional.txt
+pytest>=8
+ruff>=0.17,<0.18
+mypy>=2.4,<3

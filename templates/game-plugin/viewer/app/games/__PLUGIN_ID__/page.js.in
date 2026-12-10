@@ -1,0 +1,18 @@
+const status = document.querySelector("[data-plugin-status]");
+
+async function showRegistryName() {
+  if (!status) return;
+  try {
+    const response = await fetch("/registry.json", { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const doc = await response.json();
+    const game = (doc.games || []).find((item) => item.id === "__PLUGIN_ID__");
+    status.textContent = game
+      ? `${game.name} 已注册；下一步实现采集与页面。`
+      : "注册表里还没有这个游戏。";
+  } catch (error) {
+    status.textContent = `读取注册表失败：${error.message}`;
+  }
+}
+
+showRegistryName();

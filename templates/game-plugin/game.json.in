@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "id": "__PLUGIN_ID__",
+  "name": "__GAME_NAME_JSON__",
+  "catalog": {
+    "title": "__GAME_NAME_JSON__",
+    "tagline": "第三方游戏插件",
+    "stats": ["剧情", "角色"]
+  }
+}

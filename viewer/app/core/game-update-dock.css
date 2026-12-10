@@ -1,0 +1,521 @@
+/*
+ * 游戏页共用的「资源更新坞」。
+ *
+ * 这是一个嵌在三个档案页里的维护条，不是独立卡片：左侧一条状态轨，
+ * 一行版本读数，右侧动作；窄屏整条换行。颜色、圆角与字体由页面通过
+ * `--gud-*` 变量注入，三个页面各自保持既有材质。
+ *
+ * 所有类名以 `gud-` 开头，不与主页、更新中心或游戏页样式交叉。
+ */
+
+.gud {
+  --gud-fallback-surface: var(--panel, var(--aoharu-panel, var(--pa-panel, rgba(16, 20, 30, 0.78))));
+  --gud-fallback-panel: var(--bg-elev, var(--aoharu-panel-2, var(--pa-panel-2, rgba(16, 20, 30, 0.96))));
+  --gud-fallback-ink: var(--fg, var(--aoharu-ink, var(--pa-ink, #e7ebf5)));
+  --gud-fallback-muted: var(--fg-muted, var(--aoharu-muted, var(--pa-ink-2, #a6aec2)));
+  --gud-fallback-faint: var(--fg-dim, var(--aoharu-faint, var(--pa-ink-3, #7d8599)));
+  --gud-fallback-line: var(--line, var(--aoharu-line, var(--pa-line, rgba(150, 160, 190, 0.24))));
+  --gud-fallback-line-strong: var(--line-strong, var(--aoharu-line-strong, var(--pa-line-strong, rgba(150, 160, 190, 0.44))));
+  --gud-fallback-accent: var(--accent, var(--aoharu-accent, var(--pa-primary, #6f7cff)));
+  --gud-fallback-accent-ink: var(--accent-ink, var(--aoharu-accent-ink, var(--pa-primary-ink, #ffffff)));
+  --gud-fallback-danger: var(--danger, var(--aoharu-danger, #e5636f));
+  --gud-fallback-track: rgba(150, 160, 190, 0.2);
+  --gud-tone: var(--gud-faint, var(--gud-fallback-faint));
+
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 10px 14px 10px 18px;
+  border: 1px solid var(--gud-line, var(--gud-fallback-line));
+  border-radius: var(--gud-radius, 4px);
+  background: var(--gud-surface, var(--gud-fallback-surface));
+  color: var(--gud-ink, var(--gud-fallback-ink));
+  font-family: var(--gud-font, inherit);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.gud::before {
+  content: "";
+  position: absolute;
+  inset-block: -1px;
+  inset-inline-start: -1px;
+  inline-size: 3px;
+  border-start-start-radius: var(--gud-radius, 4px);
+  border-end-start-radius: var(--gud-radius, 4px);
+  background: var(--gud-tone);
+}
+
+.gud[data-state="available"] {
+  --gud-tone: var(--gud-accent, var(--gud-fallback-accent));
+}
+
+.gud[data-state="current"] {
+  --gud-tone: var(--gud-ok, var(--gud-accent, var(--gud-fallback-accent)));
+}
+
+.gud[data-state="error"] {
+  --gud-tone: var(--gud-danger, var(--gud-fallback-danger));
+}
+
+.gud[data-state="loading"] {
+  --gud-tone: var(--gud-muted, var(--gud-fallback-muted));
+}
+
+.gud[hidden],
+.gud [hidden] {
+  display: none !important;
+}
+
+.gud-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-inline-size: 0;
+}
+
+.gud-lamp {
+  flex: none;
+  align-self: center;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 1px;
+  background: var(--gud-tone);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gud-tone) 16%, transparent);
+}
+
+.gud-status {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.gud-versions {
+  font-family: var(--gud-mono, var(--font-mono, ui-monospace, Consolas, monospace));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  overflow-wrap: anywhere;
+}
+
+.gud-size {
+  font-size: 12px;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  font-variant-numeric: tabular-nums;
+}
+
+/* 说明行跟着状态文字换行，不铺满整条灰底；动作区仍与第一行对齐。 */
+.gud-reason {
+  flex: 1 1 100%;
+  margin: 1px 0 0;
+  padding-inline-start: 19px;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.gud-reason[data-tone="error"] {
+  color: var(--gud-danger, var(--gud-fallback-danger));
+}
+
+.gud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.gud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--gud-line, var(--gud-fallback-line));
+  border-radius: var(--gud-radius, 4px);
+  background: transparent;
+  color: var(--gud-ink, var(--gud-fallback-ink));
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.gud-btn:hover {
+  border-color: var(--gud-line-strong, var(--gud-fallback-line-strong));
+  background: var(--gud-hover, rgba(255, 255, 255, 0.04));
+}
+
+.gud-btn[data-variant="primary"] {
+  border-color: var(--gud-accent, var(--gud-fallback-accent));
+  background: var(--gud-accent, var(--gud-fallback-accent));
+  color: var(--gud-accent-ink, var(--gud-fallback-accent-ink));
+  font-weight: 600;
+}
+
+.gud-btn[data-variant="primary"]:hover {
+  border-color: var(--gud-ink, var(--gud-fallback-ink));
+}
+
+.gud-btn[data-armed="true"] {
+  border-color: var(--gud-danger, var(--gud-fallback-danger));
+  box-shadow: inset 0 0 0 1px var(--gud-danger, var(--gud-fallback-danger));
+}
+
+.gud-btn[data-variant="quiet"] {
+  border-color: transparent;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+}
+
+.gud-btn[data-variant="quiet"]:hover {
+  border-color: var(--gud-line, var(--gud-fallback-line));
+  color: var(--gud-ink, var(--gud-fallback-ink));
+}
+
+.gud-btn:disabled {
+  border-color: var(--gud-line, var(--gud-fallback-line));
+  background: transparent;
+  color: var(--gud-faint, var(--gud-fallback-faint));
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.gud-btn:disabled[data-variant="primary"] {
+  background: transparent;
+}
+
+.gud-badge {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 18px;
+  block-size: 18px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: var(--gud-accent, var(--gud-fallback-accent));
+  color: var(--gud-accent-ink, var(--gud-fallback-accent-ink));
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.gud-note,
+.gud-panel-status {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.gud-note[hidden],
+.gud-panel-status[hidden] {
+  display: none !important;
+}
+
+.gud-note[data-tone="ok"],
+.gud-panel-status[data-tone="ok"] {
+  color: var(--gud-ok, var(--gud-accent, var(--gud-fallback-accent)));
+}
+
+.gud-note[data-tone="warn"],
+.gud-panel-status[data-tone="warn"] {
+  color: var(--gud-accent, var(--gud-fallback-accent));
+}
+
+.gud-note[data-tone="error"],
+.gud-panel-status[data-tone="error"] {
+  color: var(--gud-danger, var(--gud-fallback-danger));
+}
+
+.gud :where(button, [tabindex]):focus-visible {
+  outline: 2px solid var(--gud-accent, var(--gud-fallback-accent));
+  outline-offset: 2px;
+}
+
+/* ---------------- 任务面板 ---------------- */
+
+body.gud-panel-open {
+  overflow: hidden;
+}
+
+.gud-panel-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  background: rgba(4, 7, 14, 0.48);
+}
+
+.gud-panel {
+  position: fixed;
+  z-index: 141;
+  inset-inline-end: max(16px, env(safe-area-inset-right));
+  inset-block-end: max(16px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  inline-size: min(440px, calc(100vw - 32px));
+  max-block-size: min(72dvh, 640px);
+  border: 1px solid var(--gud-line-strong, var(--gud-fallback-line-strong));
+  border-radius: var(--gud-radius, 4px);
+  background: var(--gud-panel-surface, var(--gud-fallback-panel));
+  color: var(--gud-ink, var(--gud-fallback-ink));
+  box-shadow: 0 28px 64px -40px rgba(0, 0, 0, 0.9);
+}
+
+.gud-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 10px;
+  border-block-end: 1px solid var(--gud-line, var(--gud-fallback-line));
+}
+
+.gud-panel-head-text {
+  min-inline-size: 0;
+}
+
+.gud-panel-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.gud-panel-sub {
+  margin: 3px 0 0;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.gud-close {
+  flex: none;
+  min-block-size: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--gud-line, var(--gud-fallback-line));
+  border-radius: var(--gud-radius, 4px);
+  background: transparent;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.gud-close:hover {
+  border-color: var(--gud-line-strong, var(--gud-fallback-line-strong));
+  color: var(--gud-ink, var(--gud-fallback-ink));
+}
+
+.gud-panel-status {
+  padding: 8px 16px 0;
+}
+
+.gud-panel-body {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: 2px;
+}
+
+.gud-empty {
+  margin: 0;
+  padding: 20px 16px;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  font-size: 12.5px;
+}
+
+.gud-task {
+  display: grid;
+  gap: 6px;
+  padding: 12px 16px;
+  border-block-end: 1px solid var(--gud-line, var(--gud-fallback-line));
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+.gud-task:last-child {
+  border-block-end: 0;
+}
+
+.gud-task[data-state="running"],
+.gud-task[data-state="pending"] {
+  --gud-tone: var(--gud-accent, var(--gud-fallback-accent));
+}
+
+.gud-task[data-state="done"] {
+  --gud-tone: var(--gud-ok, var(--gud-accent, var(--gud-fallback-accent)));
+}
+
+.gud-task[data-state="failed"] {
+  --gud-tone: var(--gud-danger, var(--gud-fallback-danger));
+}
+
+.gud-task[data-state="cancelled"] {
+  --gud-tone: var(--gud-faint, var(--gud-fallback-faint));
+}
+
+.gud-task-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gud-task-label {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.gud-task-state {
+  flex: none;
+  color: var(--gud-tone);
+  font-size: 12px;
+}
+
+.gud-task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  font-size: 12px;
+}
+
+.gud-progress {
+  inline-size: 96px;
+  block-size: 4px;
+  flex: none;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--gud-track, var(--gud-fallback-track));
+  color: var(--gud-tone);
+}
+
+.gud-progress::-webkit-progress-bar {
+  background: var(--gud-track, var(--gud-fallback-track));
+}
+
+.gud-progress::-webkit-progress-value {
+  background: var(--gud-tone);
+}
+
+.gud-progress::-moz-progress-bar {
+  background: var(--gud-tone);
+}
+
+.gud-task-count {
+  font-family: var(--gud-mono, var(--font-mono, ui-monospace, Consolas, monospace));
+  font-variant-numeric: tabular-nums;
+}
+
+.gud-task-message,
+.gud-task-error {
+  margin: 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.gud-task-message {
+  color: var(--gud-muted, var(--gud-fallback-muted));
+}
+
+.gud-task-error {
+  color: var(--gud-danger, var(--gud-fallback-danger));
+}
+
+.gud-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.gud-task-btn {
+  min-block-size: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--gud-line, var(--gud-fallback-line));
+  border-radius: var(--gud-radius, 4px);
+  background: transparent;
+  color: var(--gud-muted, var(--gud-fallback-muted));
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.gud-task-btn:hover {
+  border-color: var(--gud-line-strong, var(--gud-fallback-line-strong));
+  color: var(--gud-ink, var(--gud-fallback-ink));
+}
+
+.gud-task-btn[data-variant="danger"],
+.gud-task-btn[data-armed="true"] {
+  border-color: var(--gud-danger, var(--gud-fallback-danger));
+  color: var(--gud-danger, var(--gud-fallback-danger));
+}
+
+.gud-task-btn:disabled {
+  color: var(--gud-faint, var(--gud-fallback-faint));
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+/* ---------------- 窄屏 ---------------- */
+
+@media (max-width: 720px) {
+  .gud {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 10px 12px 10px 16px;
+  }
+
+  .gud-actions {
+    justify-content: flex-start;
+  }
+
+  .gud-btn {
+    min-block-size: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .gud-panel {
+    inset-inline: 0;
+    inset-block-end: 0;
+    inline-size: auto;
+    max-block-size: 82dvh;
+    border-inline: 0;
+    border-block-end: 0;
+    border-radius: 8px 8px 0 0;
+  }
+
+  .gud-task-btn,
+  .gud-close {
+    min-block-size: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gud-btn,
+  .gud-close,
+  .gud-task-btn {
+    transition: none;
+  }
+}

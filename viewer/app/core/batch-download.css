@@ -1,0 +1,552 @@
+/*
+ * 游戏页共用的「批量下载资源」弹窗。
+ *
+ * 这是一张筛选与提交清单，不是独立卡片：顶部标题与说明，中间搜索和
+ * 分类全选，角色行按清单排，底部汇总与提交。弹窗挂到 body，颜色从页面
+ * 根变量继承：Aoharu 的琥珀、DOTABYSS 的紫与像素直角都沿用各自页面；
+ * 圆角、危险色等差异由页面用 `--batchdl-*` 覆盖。
+ *
+ * 所有类名以 `batchdl-` 开头，不与主页、更新坞或游戏页样式交叉。
+ */
+
+.batchdl {
+  --batchdl-panel-bg: var(--panel, var(--aoharu-panel, var(--pa-panel, #141417)));
+  --batchdl-ink: var(--fg, var(--aoharu-ink, var(--pa-ink, #e8efe9)));
+  --batchdl-muted: var(--fg-muted, var(--aoharu-muted, var(--pa-ink-2, #95a89c)));
+  --batchdl-faint: var(--fg-dim, var(--aoharu-faint, var(--pa-ink-3, #6e8075)));
+  --batchdl-line: var(--line, var(--aoharu-line, var(--pa-line, rgba(150, 160, 190, 0.24))));
+  --batchdl-line-strong: var(--line-strong, var(--aoharu-line-strong, var(--pa-line-strong, rgba(150, 160, 190, 0.44))));
+  --batchdl-accent: var(--accent, var(--aoharu-accent, var(--pa-primary, #d9a05b)));
+  --batchdl-accent-ink: var(--accent-ink, var(--aoharu-accent-ink, var(--pa-primary-ink, #1a1207)));
+  --batchdl-focus: var(--focus, var(--aoharu-focus, var(--pa-focus, var(--batchdl-accent))));
+  --batchdl-control-radius: min(6px, var(--batchdl-radius, var(--aoharu-radius, 8px)));
+  --batchdl-error: var(--batchdl-danger, var(--danger, var(--aoharu-danger, #d1576b)));
+  --batchdl-scrim: rgba(4, 6, 12, 0.64);
+  --batchdl-font: var(--font-sans, inherit);
+  --batchdl-mono: var(--font-mono, var(--aoharu-font-mono, var(--pa-mono, ui-monospace, Consolas, monospace)));
+
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  color: var(--batchdl-ink);
+}
+
+.batchdl[hidden],
+.batchdl [hidden] {
+  display: none !important;
+}
+
+.batchdl-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--batchdl-scrim);
+}
+
+.batchdl-panel {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  inline-size: min(920px, 100%);
+  max-block-size: min(86vh, 760px);
+  max-block-size: min(86dvh, 760px);
+  border: 1px solid var(--batchdl-line-strong);
+  border-radius: var(--batchdl-radius, var(--aoharu-radius, 8px));
+  background: var(--batchdl-panel-bg);
+  color: var(--batchdl-ink);
+  font-family: var(--batchdl-font);
+  font-size: 14px;
+  line-height: 1.5;
+  box-shadow: 0 40px 90px -48px rgba(0, 0, 0, 0.95);
+  overflow: hidden;
+}
+
+/* ---------------- 头部 ---------------- */
+
+.batchdl-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px 12px;
+  border-block-end: 1px solid var(--batchdl-line);
+}
+
+.batchdl-head-text {
+  min-inline-size: 0;
+}
+
+.batchdl-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  text-wrap: balance;
+}
+
+.batchdl-note {
+  margin: 4px 0 0;
+  color: var(--batchdl-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.batchdl-close {
+  flex: none;
+  min-block-size: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--batchdl-line);
+  border-radius: var(--batchdl-control-radius);
+  background: transparent;
+  color: var(--batchdl-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.batchdl-close:hover {
+  border-color: var(--batchdl-line-strong);
+  color: var(--batchdl-ink);
+}
+
+/* ---------------- 搜索与分类全选 ---------------- */
+
+.batchdl-tools {
+  display: grid;
+  gap: 10px;
+  padding: 12px 20px;
+  border-block-end: 1px solid var(--batchdl-line);
+}
+
+.batchdl-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+.batchdl-search-label {
+  flex: none;
+  color: var(--batchdl-muted);
+  font-size: 12.5px;
+}
+
+.batchdl-search-input {
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--batchdl-line);
+  border-radius: var(--batchdl-control-radius);
+  background: transparent;
+  color: var(--batchdl-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.batchdl-search-input::placeholder {
+  color: var(--batchdl-faint);
+}
+
+.batchdl-catbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.batchdl-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-block-size: 30px;
+}
+
+.batchdl-cat-name {
+  padding-inline-end: 4px;
+  color: var(--batchdl-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* 子项紧跟在父项后面：缩进一级、颜色变轻，不会被看成与父项平级。 */
+.batchdl-cat.is-child {
+  margin-inline-start: 10px;
+}
+
+.batchdl-cat.is-child .batchdl-cat-name {
+  color: var(--batchdl-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.batchdl-cat-mark,
+.batchdl-child-mark {
+  color: var(--batchdl-faint);
+  font-size: 11px;
+  line-height: 1;
+  user-select: none;
+}
+
+.batchdl-mini {
+  min-block-size: 28px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--batchdl-control-radius);
+  background: transparent;
+  color: var(--batchdl-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.batchdl-mini:hover {
+  border-color: var(--batchdl-line);
+  color: var(--batchdl-ink);
+}
+
+/* ---------------- 角色清单 ---------------- */
+
+.batchdl-body {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  padding: 0 20px;
+}
+
+.batchdl-count {
+  margin: 10px 0 6px;
+  color: var(--batchdl-faint);
+  font-family: var(--batchdl-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.batchdl-list {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  border-block-start: 1px solid var(--batchdl-line);
+}
+
+.batchdl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 9px 2px;
+  border-block-end: 1px solid var(--batchdl-line);
+}
+
+.batchdl-info {
+  display: grid;
+  gap: 1px;
+  min-inline-size: 0;
+}
+
+.batchdl-name {
+  min-inline-size: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.batchdl-meta {
+  color: var(--batchdl-faint);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.batchdl-checks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.batchdl-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--batchdl-line);
+  border-radius: var(--batchdl-control-radius);
+  color: var(--batchdl-muted);
+  font-size: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.batchdl-check:hover {
+  border-color: var(--batchdl-line-strong);
+}
+
+.batchdl-check input {
+  inline-size: 15px;
+  block-size: 15px;
+  margin: 0;
+  appearance: none;
+  display: grid;
+  place-content: center;
+  flex: none;
+  border: 1px solid var(--batchdl-line-strong);
+  border-radius: min(3px, var(--batchdl-control-radius));
+  background: transparent;
+  color: var(--batchdl-accent-ink);
+  cursor: pointer;
+}
+
+.batchdl-check input::after {
+  content: "";
+  inline-size: 8px;
+  block-size: 4px;
+  border-inline-start: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  transform: rotate(-45deg) translateY(-1px) scale(0);
+  transform-origin: center;
+}
+
+.batchdl-check input:checked {
+  border-color: var(--batchdl-accent);
+  background: var(--batchdl-accent);
+}
+
+.batchdl-check input:checked::after {
+  transform: rotate(-45deg) translateY(-1px) scale(1);
+}
+
+.batchdl-check input:checked + .batchdl-check-chip {
+  color: var(--batchdl-ink);
+}
+
+.batchdl-check input:focus-visible {
+  outline: 2px solid var(--batchdl-focus);
+  outline-offset: 2px;
+}
+
+.batchdl-check input:disabled {
+  border-color: var(--batchdl-line);
+  cursor: not-allowed;
+}
+
+.batchdl-check[data-unavailable="true"] {
+  border-color: transparent;
+  color: var(--batchdl-faint);
+  cursor: not-allowed;
+}
+
+.batchdl-check[data-unavailable="true"] .batchdl-check-chip {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+/* 角色行里的子项同样缩进，字重比父项轻。 */
+.batchdl-check.is-child {
+  margin-inline-start: 10px;
+  padding-inline-start: 5px;
+}
+
+.batchdl-check.is-child .batchdl-check-chip {
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.batchdl-check.is-child input:checked + .batchdl-check-chip {
+  color: var(--batchdl-ink);
+}
+
+.batchdl-empty {
+  margin: 16px 0;
+  color: var(--batchdl-muted);
+  font-size: 13px;
+}
+
+/* ---------------- 底部汇总 ---------------- */
+
+.batchdl-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 10px 18px;
+  padding: 14px 20px;
+  border-block-start: 1px solid var(--batchdl-line);
+  background: color-mix(in srgb, var(--batchdl-accent) 5%, transparent);
+}
+
+.batchdl-error {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--batchdl-error) 52%, transparent);
+  border-radius: var(--batchdl-control-radius);
+  background: color-mix(in srgb, var(--batchdl-error) 10%, transparent);
+  color: var(--batchdl-error);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.batchdl-summary {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.batchdl-tally {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.batchdl-tasks {
+  margin: 0;
+  color: var(--batchdl-muted);
+  font-family: var(--batchdl-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.batchdl-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
+.batchdl-start {
+  min-block-size: 40px;
+  padding: 0 18px;
+  border: 1px solid var(--batchdl-accent);
+  border-radius: var(--batchdl-control-radius);
+  background: var(--batchdl-accent);
+  color: var(--batchdl-accent-ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 650;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.batchdl-start:hover {
+  border-color: var(--batchdl-ink);
+}
+
+.batchdl-start:disabled {
+  border-color: var(--batchdl-line);
+  background: transparent;
+  color: var(--batchdl-faint);
+  cursor: not-allowed;
+}
+
+.batchdl :where(button, input, [tabindex]):focus-visible {
+  outline: 2px solid var(--batchdl-focus);
+  outline-offset: 2px;
+}
+
+body.batchdl-open {
+  overflow: hidden;
+}
+
+/* ---------------- 窄屏 ---------------- */
+
+@media (max-width: 640px) {
+  .batchdl {
+    padding: 0;
+    place-items: stretch;
+  }
+
+  .batchdl-panel {
+    inline-size: 100%;
+    block-size: 100%;
+    max-block-size: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .batchdl-head,
+  .batchdl-tools,
+  .batchdl-body,
+  .batchdl-foot {
+    padding-inline:
+      max(16px, env(safe-area-inset-left))
+      max(16px, env(safe-area-inset-right));
+  }
+
+  .batchdl-head {
+    padding-block-start: max(18px, env(safe-area-inset-top));
+  }
+
+  .batchdl-tools {
+    gap: 8px;
+  }
+
+  .batchdl-search {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .batchdl-catbar {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .batchdl-cat {
+    min-block-size: 40px;
+  }
+
+  .batchdl-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding-block: 10px;
+  }
+
+  .batchdl-checks {
+    justify-content: flex-start;
+  }
+
+  .batchdl-check {
+    min-block-size: 40px;
+  }
+
+  .batchdl-foot {
+    align-items: stretch;
+    flex-direction: column;
+    padding-block-end: max(14px, env(safe-area-inset-bottom));
+  }
+
+  .batchdl-actions {
+    inline-size: 100%;
+    margin-inline-start: 0;
+  }
+
+  .batchdl-start {
+    inline-size: 100%;
+    min-block-size: 46px;
+  }
+
+  .batchdl-close {
+    min-block-size: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .batchdl *,
+  .batchdl *::before,
+  .batchdl *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

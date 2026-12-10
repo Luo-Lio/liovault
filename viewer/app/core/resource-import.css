@@ -1,0 +1,331 @@
+/**
+ * 「导入资源包」弹窗的增量样式。
+ *
+ * 面板、头部、角色清单与底部汇总沿用 batch-download.css 的 `batchdl-*`
+ * 结构；这里只补路径输入、本机选择按钮、包摘要、剧情分组与删除选项。
+ * 颜色、圆角与字体全部走页面注入的 `--batchdl-*` 变量，不另立一套主题。
+ */
+
+.ri-panel {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.ri-main {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+/* ---------------- 路径与扫描 ---------------- */
+
+.ri-source {
+  display: grid;
+  gap: 8px;
+  padding: 14px 20px 0;
+}
+
+.ri-pick-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ri-field {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.ri-field-label {
+  color: var(--batchdl-muted);
+  font-size: 12px;
+}
+
+.ri-input {
+  inline-size: 100%;
+  min-block-size: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--batchdl-line);
+  border-radius: var(--batchdl-control-radius);
+  background: transparent;
+  color: var(--batchdl-ink);
+  font: inherit;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ri-input::placeholder {
+  color: var(--batchdl-faint);
+}
+
+.ri-input:focus-visible {
+  border-color: var(--batchdl-focus);
+  outline: 2px solid var(--batchdl-focus);
+  outline-offset: 1px;
+}
+
+.ri-input:disabled {
+  color: var(--batchdl-faint);
+}
+
+.ri-pick,
+.ri-scan {
+  min-block-size: 38px;
+  padding: 0 13px;
+  border: 1px solid var(--batchdl-line);
+  border-radius: var(--batchdl-control-radius);
+  background: transparent;
+  color: var(--batchdl-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ri-pick:hover,
+.ri-scan:hover {
+  border-color: var(--batchdl-accent);
+  color: var(--batchdl-accent);
+}
+
+.ri-pick:focus-visible,
+.ri-scan:focus-visible {
+  outline: 2px solid var(--batchdl-focus);
+  outline-offset: 2px;
+}
+
+.ri-pick:disabled,
+.ri-scan:disabled {
+  border-color: var(--batchdl-line);
+  color: var(--batchdl-faint);
+  cursor: progress;
+}
+
+.ri-scan {
+  border-color: var(--batchdl-line-strong);
+  color: var(--batchdl-ink);
+  font-weight: 600;
+}
+
+.ri-hint {
+  margin: 7px 20px 0;
+  color: var(--batchdl-faint);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.ri-status {
+  margin: 8px 20px 0;
+  color: var(--batchdl-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.ri-status:empty {
+  display: none;
+}
+
+/* ---------------- 扫描结果 ---------------- */
+
+.ri-result {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+  margin-block-start: 10px;
+  border-block-start: 1px solid var(--batchdl-line);
+}
+
+/* 导入面板多了一段路径与分组行，角色清单仍要独占剩余高度并自己滚动。 */
+.ri-result .batchdl-body {
+  flex: 1 1 auto;
+}
+
+.ri-package {
+  display: grid;
+  gap: 3px;
+  margin: 10px 20px 0;
+  padding: 9px 12px;
+  border-inline-start: 3px solid var(--batchdl-accent);
+  background: color-mix(in srgb, var(--batchdl-accent) 7%, transparent);
+}
+
+.ri-package-line {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.ri-package-stats {
+  margin: 0;
+  color: var(--batchdl-muted);
+  font-family: var(--batchdl-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------- 剧情分组与界面素材 ---------------- */
+
+.ri-groups {
+  display: grid;
+  gap: 6px;
+  margin: 9px 20px 0;
+}
+
+.ri-groups-caption {
+  margin: 0;
+  color: var(--batchdl-faint);
+  font-size: 11.5px;
+}
+
+.ri-groups-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.ri-groups .ri-group {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  min-block-size: 44px;
+  padding: 7px 10px;
+}
+
+.ri-group-text {
+  display: grid;
+  gap: 1px;
+  min-inline-size: 0;
+}
+
+.ri-group-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ri-group-note {
+  color: var(--batchdl-faint);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.ri-groups .ri-group:hover {
+  border-color: var(--batchdl-line-strong);
+}
+
+.ri-groups .ri-group[data-unavailable="true"] {
+  border-color: transparent;
+  cursor: not-allowed;
+}
+
+.ri-groups .ri-group[data-unavailable="true"] .ri-group-label,
+.ri-groups .ri-group[data-unavailable="true"] .ri-group-note {
+  color: var(--batchdl-faint);
+}
+
+.ri-groups .ri-group input:checked ~ .ri-group-text .ri-group-label {
+  color: var(--batchdl-ink);
+}
+
+.ri-delete {
+  align-items: flex-start;
+  gap: 10px;
+  min-block-size: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--batchdl-line);
+  border-radius: var(--batchdl-control-radius);
+  cursor: pointer;
+}
+
+.ri-delete:hover {
+  border-color: var(--batchdl-line-strong);
+}
+
+.ri-delete-text {
+  display: grid;
+  gap: 1px;
+  min-inline-size: 0;
+}
+
+.ri-delete-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ri-delete-note {
+  color: var(--batchdl-faint);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.ri-delete input:checked + .ri-delete-text strong {
+  color: var(--batchdl-ink);
+}
+
+/* ---------------- 底部动作 ---------------- */
+
+.ri-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px 14px;
+  min-inline-size: 0;
+}
+
+.ri-delete {
+  max-inline-size: 320px;
+  border-color: transparent;
+  background: transparent;
+}
+
+@media (max-width: 640px) {
+  .ri-source {
+    padding-inline:
+      max(16px, env(safe-area-inset-left))
+      max(16px, env(safe-area-inset-right));
+  }
+
+  .ri-hint,
+  .ri-status,
+  .ri-groups,
+  .ri-package {
+    margin-inline:
+      max(16px, env(safe-area-inset-left))
+      max(16px, env(safe-area-inset-right));
+  }
+
+  .ri-pick-row {
+    justify-content: stretch;
+  }
+
+  .ri-pick,
+  .ri-scan {
+    flex: 1 1 auto;
+    min-block-size: 40px;
+  }
+
+  .ri-groups-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ri-actions {
+    inline-size: 100%;
+    justify-content: stretch;
+  }
+
+  .ri-delete {
+    max-inline-size: none;
+    flex: 1 1 100%;
+  }
+
+  .ri-actions .batchdl-start {
+    flex: 1 1 100%;
+  }
+}

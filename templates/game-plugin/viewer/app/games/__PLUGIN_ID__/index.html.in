@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__GAME_NAME_HTML__</title>
+  <link rel="stylesheet" href="./page.css">
+</head>
+<body>
+  <main class="plugin-page">
+    <p class="eyebrow">LioVault 插件页</p>
+    <h1>__GAME_NAME_HTML__</h1>
+    <p class="summary">把这里的页面换成自己的游戏界面。数据从本地库与同源 API 读取，不要直接连游戏服务器。</p>
+    <p class="status" data-plugin-status>正在读取注册信息…</p>
+  </main>
+  <script type="module" src="./page.js"></script>
+</body>
+</html>

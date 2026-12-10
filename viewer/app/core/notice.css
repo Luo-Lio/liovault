@@ -1,0 +1,147 @@
+/*
+ * 右下角页面提示的共享样式。
+ *
+ * 提示固定在窗口右下角，避开页头的「添加游戏」「更新」等操作按钮；窄屏时
+ * 占满可用宽度。颜色用系统色，跟着各页的 color-scheme 走；左侧强调色取各页
+ * 自己的主题变量，没有时退回统一的琥珀色。
+ */
+
+.cg-notice-host {
+  position: fixed;
+  z-index: 180;
+  right: max(18px, env(safe-area-inset-right, 0px));
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 10px;
+  width: min(330px, calc(100vw - 36px));
+  pointer-events: none;
+}
+
+.cg-notice {
+  --cg-accent: var(--accent, var(--pa-violet, var(--aoharu-accent, var(--sk-accent, #d9a05b))));
+
+  position: relative;
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  padding: 12px 12px 12px 15px;
+  border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+  border-left: 3px solid var(--cg-accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, Canvas 94%, transparent);
+  color: CanvasText;
+  box-shadow: 0 18px 40px -30px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(14px);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.cg-notice.is-on {
+  opacity: 1;
+  transform: none;
+}
+
+.cg-notice.is-leaving {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.cg-notice[data-tone="success"] {
+  --cg-accent: #5f948c;
+}
+
+.cg-notice[data-tone="warning"] {
+  --cg-accent: #d9a05b;
+}
+
+.cg-notice[data-tone="error"] {
+  --cg-accent: #d98a7a;
+}
+
+.cg-notice-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cg-notice-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.cg-notice-message {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: color-mix(in srgb, CanvasText 72%, transparent);
+}
+
+.cg-notice-action {
+  justify-self: start;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cg-accent);
+  font: inherit;
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.cg-notice-action:hover {
+  color: CanvasText;
+}
+
+.cg-notice-close {
+  align-self: start;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px -4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: color-mix(in srgb, CanvasText 58%, transparent);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cg-notice-close:hover {
+  background: color-mix(in srgb, CanvasText 9%, transparent);
+  color: CanvasText;
+}
+
+.cg-notice :is(button, a):focus-visible {
+  outline: 2px solid var(--cg-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 520px) {
+  .cg-notice-host {
+    right: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    width: calc(100vw - 24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cg-notice {
+    transform: none;
+    transition: opacity 120ms linear;
+  }
+
+  .cg-notice.is-leaving {
+    transform: none;
+  }
+}

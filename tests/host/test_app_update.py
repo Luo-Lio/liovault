@@ -1,0 +1,458 @@
+"""程序更新服务:检查、下载、安装准备与回滚准备。"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import threading
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from core import identity
+from core.update.release import ReleaseCandidate, UpdateAsset, UpdateRelease
+from host.app_update import (
+    _REQUIRED_SOURCE_FILES,
+    AppUpdateError,
+    AppUpdateService,
+    _safe_extract_zip,
+)
+
+
+def _source_zip(files: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def _release_candidate(kind: str, payload: bytes, version: str = "0.2.0") -> ReleaseCandidate:
+    asset = UpdateAsset(
+        name="liovault-source.zip" if kind == "source" else "dsv.exe",
+        sha256=hashlib.sha256(payload).hexdigest(),
+        size=len(payload),
+    )
+    release = UpdateRelease(
+        version=version,
+        notes="新增更新中心。\n\n修复回滚。",
+        published_at="2026-11-13T00:00:00Z",
+        destructive=False,
+        min_version="0.1.0",
+        assets={kind: asset},
+        key_id="",
+    )
+    return ReleaseCandidate(
+        release=release,
+        tag=f"v{version}",
+        html_url="https://github.com/example/repo/releases/tag/v0.2.0",
+        published_at=release.published_at,
+        asset_urls={kind: "https://example.test/package"},
+    )
+
+
+class _Response:
+    def __init__(self, body: bytes):
+        self._body = body
+        self._offset = 0
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            chunk = self._body[self._offset:]
+        else:
+            chunk = self._body[self._offset:self._offset + size]
+        self._offset += len(chunk)
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _Opener:
+    def __init__(self, body: bytes):
+        self.body = body
+        self.urls = []
+
+    def open(self, request, timeout=None):
+        self.urls.append(getattr(request, "full_url", str(request)))
+        return _Response(self.body)
+
+
+def _make_source_install(tmp_path: Path) -> Path:
+    root = tmp_path / "install" / "LioVault"
+    for relative in _REQUIRED_SOURCE_FILES:
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old", encoding="utf-8")
+    return root
+
+
+def _wait_download(service: AppUpdateService) -> None:
+    thread = service._download_thread
+    assert thread is not None
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def test_status_disabled_without_repo(tmp_path):
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="",
+    )
+    status = service.status()
+    assert status["enabled"] is False
+    assert status["state"] == "idle"
+    assert status["currentVersion"] == "0.1.0"
+
+
+def test_repo_defaults_to_build_identity(tmp_path):
+    """未显式注入时，更新源来自 core.identity.REPOSITORY。"""
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+    )
+    assert service.repo() == identity.REPOSITORY
+
+
+def test_check_download_and_install_source(tmp_path):
+    install_root = _make_source_install(tmp_path)
+    payload = _source_zip(
+        {relative: f"new {relative}".encode() for relative in _REQUIRED_SOURCE_FILES}
+    )
+    candidate = _release_candidate("source", payload)
+    opener = _Opener(payload)
+    commands = []
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=install_root,
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        opener=opener,
+        release_fetcher=lambda *args, **kwargs: candidate,
+        spawn=lambda command, **kwargs: commands.append((command, kwargs)),
+        shutdown=lambda: None,
+        restart_args=["python", "-m", "collector.cli", "serve"],
+    )
+
+    status = service.check()
+    assert status["state"] == "available"
+    assert status["release"]["version"] == "0.2.0"
+    assert status["release"]["notes"].startswith("新增更新中心")
+    assert status["repo"] == "example/repo"
+
+    status = service.download()
+    assert status["download"]["state"] == "downloading"
+    _wait_download(service)
+    status = service.status()
+    assert status["download"]["state"] == "downloaded"
+    assert status["download"]["done"] == len(payload)
+
+    status = service.install("0.2.0")
+    assert status["state"] == "installing"
+    assert len(commands) == 1
+    command, kwargs = commands[0]
+    assert command[command.index("--mode") + 1] == "install"
+    assert command[command.index("--kind") + 1] == "source"
+    staged = Path(command[command.index("--staged") + 1])
+    assert (staged / "collector" / "cli.py").read_text(encoding="utf-8").startswith("new")
+    state = json.loads((tmp_path / "data" / "updates" / "state.json").read_text(encoding="utf-8"))
+    assert state["backup"]["version"] == "0.1.0"
+    assert Path(kwargs["cwd"]).is_absolute()
+
+
+def test_install_restart_cwd_keeps_original_directory_inside_install(tmp_path, monkeypatch):
+    """源码安装从安装目录内启动时，helper 重启仍回到原工作目录。"""
+    install_root = _make_source_install(tmp_path)
+    payload = _source_zip(dict.fromkeys(_REQUIRED_SOURCE_FILES, b"new"))
+    candidate = _release_candidate("source", payload)
+    commands = []
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=install_root,
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        opener=_Opener(payload),
+        release_fetcher=lambda *args, **kwargs: candidate,
+        spawn=lambda command, **kwargs: commands.append((command, kwargs)),
+        shutdown=lambda: None,
+        restart_args=["python", "-m", "collector.cli", "serve", "--library", "../library"],
+    )
+    monkeypatch.chdir(install_root)
+    service.check()
+    service.download()
+    _wait_download(service)
+    service.install("0.2.0")
+
+    command, kwargs = commands[0]
+    assert Path(command[command.index("--cwd") + 1]).resolve() == install_root.resolve()
+    assert Path(kwargs["cwd"]).resolve() != install_root.resolve(), "helper 进程本身先移出安装目录"
+
+
+def test_install_rejects_wrong_confirm_and_missing_download(tmp_path):
+    install_root = _make_source_install(tmp_path)
+    payload = _source_zip(dict.fromkeys(_REQUIRED_SOURCE_FILES, b"x"))
+    candidate = _release_candidate("source", payload)
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=install_root,
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        opener=_Opener(payload),
+        release_fetcher=lambda *args, **kwargs: candidate,
+        spawn=lambda *args, **kwargs: None,
+    )
+    service.check()
+    with pytest.raises(AppUpdateError):
+        service.install("0.2.0")  # 还没下载
+    service.download()
+    _wait_download(service)
+    with pytest.raises(AppUpdateError):
+        service.install("0.1.0")
+
+
+def test_check_reports_same_version_as_current(tmp_path):
+    candidate = _release_candidate("source", b"payload", version="0.1.0")
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        release_fetcher=lambda *args, **kwargs: candidate,
+    )
+    assert service.check()["state"] == "current"
+
+
+def test_background_check_runs_only_with_repo(tmp_path):
+    candidate = _release_candidate("source", b"payload")
+    done = threading.Event()
+    seen = []
+
+    def fetch(repo, *args, **kwargs):
+        seen.append(repo)
+        done.set()
+        return candidate
+
+    disabled = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="",
+        release_fetcher=fetch,
+    )
+    disabled.start_background_check()
+    assert disabled._check_thread is None
+    assert seen == []
+
+    service = AppUpdateService(
+        data_root=tmp_path / "data2",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        release_fetcher=fetch,
+    )
+    service.start_background_check()
+    assert done.wait(5)
+    assert seen == ["example/repo"]
+
+
+def test_changing_repo_drops_previous_check_result(tmp_path):
+    candidate = _release_candidate("source", b"payload")
+    seen = []
+
+    def fetch(repo, *args, **kwargs):
+        seen.append(repo)
+        return candidate
+
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="example/one",
+        release_fetcher=fetch,
+    )
+    assert service.check()["state"] == "available"
+
+    service.repo_name = "example/two"
+    status = service.status()
+    assert status["repo"] == "example/two"
+    assert status["release"] is None
+    assert status["state"] == "idle"
+    assert status["checkedAt"] is None
+
+    # 新源需要重新检查，不能复用旧源的 TTL 缓存。
+    assert service.check()["state"] == "available"
+    assert seen == ["example/one", "example/two"]
+
+
+def test_check_min_version_is_enforced(tmp_path):
+    base = _release_candidate("source", b"payload")
+    candidate = ReleaseCandidate(
+        release=UpdateRelease(
+            version=base.release.version,
+            notes="",
+            published_at="",
+            destructive=False,
+            min_version="0.2.0",
+            assets=base.release.assets,
+            key_id="",
+        ),
+        tag=base.tag,
+        html_url=base.html_url,
+        published_at=base.published_at,
+        asset_urls=base.asset_urls,
+    )
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        release_fetcher=lambda *args, **kwargs: candidate,
+    )
+    status = service.check()
+    assert status["state"] == "error"
+    assert "最低版本" in status["error"]
+
+
+def test_frozen_install_prepares_staged_exe(tmp_path):
+    install_root = tmp_path / "app"
+    install_root.mkdir()
+    target = install_root / "dsv.exe"
+    target.write_bytes(b"MZ old")
+    payload = b"MZ new program"
+    candidate = _release_candidate("frozen", payload)
+    commands = []
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=install_root,
+        kind="frozen",
+        version="0.1.0",
+        target_path=target,
+        repo="example/repo",
+        opener=_Opener(payload),
+        release_fetcher=lambda *args, **kwargs: candidate,
+        spawn=lambda command, **kwargs: commands.append(command),
+        restart_args=[str(target), "serve"],
+    )
+    service.check()
+    service.download()
+    _wait_download(service)
+    service.install("0.2.0")
+    command = commands[0]
+    staged = Path(command[command.index("--staged") + 1])
+    assert staged.read_bytes() == payload
+    assert command[0].endswith(".exe")
+
+
+class _BrokenResponse:
+    def read(self, size: int = -1) -> bytes:
+        raise RuntimeError("模拟读取中断")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _BrokenOpener:
+    def open(self, request, timeout=None):
+        return _BrokenResponse()
+
+
+def test_download_worker_records_unexpected_read_error(tmp_path):
+    """下载线程遇到底层读取异常时也必须落失败状态，不能一直停在下载中。"""
+    payload = b"payload"
+    candidate = _release_candidate("source", payload)
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        opener=_BrokenOpener(),
+        release_fetcher=lambda *args, **kwargs: candidate,
+    )
+    service.check()
+    service.download()
+    _wait_download(service)
+    status = service.status()
+    assert status["download"]["state"] == "failed"
+    assert "模拟读取中断" in status["download"]["error"]
+
+
+def test_safe_extract_rejects_windows_drive_member(tmp_path):
+    """源码包里的盘符路径按越界处理，不落到暂存目录之外。"""
+    archive = tmp_path / "bad.zip"
+    archive.write_bytes(_source_zip({"C:/evil.txt": b"x"}))
+    with pytest.raises(AppUpdateError) as excinfo:
+        _safe_extract_zip(archive, tmp_path / "out")
+    assert "越界路径" in str(excinfo.value)
+
+
+def test_rollback_uses_backup_state(tmp_path):
+    install_root = _make_source_install(tmp_path)
+    backup = tmp_path / "install" / "LioVault.backup-old"
+    backup.mkdir()
+    (backup / "marker").write_text("old", encoding="utf-8")
+    (tmp_path / "data" / "updates").mkdir(parents=True)
+    (tmp_path / "data" / "updates" / "state.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "backup": {
+                    "kind": "source",
+                    "version": "0.0.9",
+                    "path": str(backup),
+                    "createdAt": "2026-11-13T00:00:00Z",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    commands = []
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=install_root,
+        kind="source",
+        version="0.1.0",
+        repo="",
+        spawn=lambda command, **kwargs: commands.append(command),
+        shutdown=lambda: None,
+        restart_args=["python", "-m", "collector.cli", "serve"],
+    )
+    assert service.status()["backup"]["available"] is True
+    service.rollback("rollback")
+    command = commands[0]
+    assert command[command.index("--mode") + 1] == "rollback"
+    assert Path(command[command.index("--staged") + 1]) == backup
+
+
+def test_rollback_without_backup_is_refused(tmp_path):
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="",
+    )
+    with pytest.raises(AppUpdateError) as excinfo:
+        service.rollback("rollback")
+    assert excinfo.value.status == 409

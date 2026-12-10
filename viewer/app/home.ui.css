@@ -1,0 +1,137 @@
+/* 主页版式层：叠在 home.css 之后，只覆盖版式、密度与状态呈现。
+   类名、数据契约与 home.css 里被测试锁定的规则都不动。 */
+
+body.home-page .main {
+  max-width: 1320px;
+  padding: 30px clamp(20px, 3.2vw, 46px) 56px;
+}
+
+/* ---------- 页头 ---------- */
+body.home-page .page-head { margin-bottom: 16px; }
+body.home-page .page-head h1 { font-size: 30px; }
+body.home-page .page-lede { margin-top: 4px; }
+
+/* ---------- 存储占用 ---------- */
+body.home-page .storage-strip {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 40px;
+  margin: 0 0 24px;
+  padding: 14px 0 16px;
+}
+body.home-page .storage-summary { gap: 1px; }
+body.home-page .storage-total { font-size: 28px; }
+body.home-page .storage-detail { gap: 9px; }
+body.home-page .seg-bar { height: 10px; }
+
+/* 图例原先沿用旧层的 width:100%，每款游戏独占一行；改成胶囊后三项排一行。 */
+body.home-page .legend { flex-wrap: wrap; gap: 6px; }
+body.home-page .legend-item {
+  width: auto;
+  min-height: 28px;
+  padding: 3px 10px;
+  gap: 7px;
+  border-color: var(--line-soft);
+  border-radius: 999px;
+  background: var(--panel);
+}
+body.home-page .legend-item:hover { border-color: var(--line-strong); }
+body.home-page .legend-name { font-size: 12.5px; }
+
+/* ---------- 片库工具条 ---------- */
+body.home-page .library-bar { margin-bottom: 12px; gap: 10px 16px; }
+body.home-page .library-title { font-size: 16px; }
+body.home-page .search {
+  flex: 0 1 236px;
+  width: 236px;
+  height: 36px;
+  min-height: 36px;
+  border-radius: 8px;
+}
+body.home-page .search-kbd {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--fg-dim);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+}
+body.home-page .search:focus-within .search-kbd,
+body.home-page .search input:not(:placeholder-shown) ~ .search-kbd { display: none; }
+@media (pointer: coarse) {
+  body.home-page .search-kbd { display: none; }
+}
+
+/* ---------- 游戏卡片 ---------- */
+body.home-page .game-grid {
+  grid-template-columns: repeat(auto-fill, minmax(288px, 1fr));
+  gap: 18px;
+}
+body.home-page .game { border-radius: 12px; }
+body.home-page .game:hover {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  box-shadow: 0 24px 42px -34px rgba(0, 0, 0, .95);
+}
+body.home-page .game:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+body.home-page .cover {
+  aspect-ratio: 16 / 10;
+  padding: 14px 16px;
+}
+body.home-page .cover-tag { font-size: 9px; letter-spacing: .14em; }
+body.home-page .cover-name { font-size: 21px; }
+/* 海报封面顶部压一层暗角，标签在亮色立绘上才读得出来。 */
+body.home-page .cover-ao {
+  background:
+    linear-gradient(180deg, rgba(5, 14, 24, .62) 0%, rgba(5, 14, 24, .26) 34%, rgba(5, 14, 24, .3) 58%, rgba(4, 12, 22, .94) 100%),
+    url("assets/games/aoharu/cover-card.jpg") 50% 26% / cover no-repeat,
+    linear-gradient(158deg, #16231d 0%, #0a1210 100%);
+}
+body.home-page .cover-ao .cover-tag { color: #fff; text-shadow: 0 1px 6px rgba(4, 12, 20, .7); }
+/* 右上角已有同文案的标签胶囊时，左上角那行小字不再重复。 */
+body.home-page .cover:has(.cover-tag-inline) .cover-tag { visibility: hidden; }
+body.home-page .cover-sk-logo,
+body.home-page .cover-da-logo { transition: transform .28s ease; }
+body.home-page .cover-sk-logo { width: 58%; max-width: 220px; }
+body.home-page .cover-da-logo { width: 54%; max-width: 208px; max-height: 96px; }
+body.home-page .game:hover .cover-sk-logo,
+body.home-page .game:hover .cover-da-logo { transform: scale(1.04); }
+
+body.home-page .game-body { gap: 9px; padding: 12px 14px 13px; }
+body.home-page .game-stats { gap: 6px 16px; }
+body.home-page .stat-num { font-size: 15px; }
+body.home-page .stat-cap { font-size: 11px; }
+body.home-page .game-size { font-size: 15px; }
+body.home-page .game-meta { font-size: 12px; }
+body.home-page .game-go { width: 26px; height: 26px; }
+body.home-page .game:hover .game-go { background: var(--accent-soft); }
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 1023px) {
+  body.home-page .main { padding: 24px 20px 48px; }
+  body.home-page .storage-strip { grid-template-columns: 1fr; gap: 12px; }
+  body.home-page .game-grid { grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 14px; }
+}
+
+@media (max-width: 900px) {
+  body.home-page .search { flex: 1 1 220px; width: auto; }
+}
+
+@media (max-width: 640px) {
+  body.home-page .main { padding: 20px 16px 40px; }
+  body.home-page .page-head h1 { font-size: 28px; }
+  body.home-page .game-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  body.home-page .search { grid-column: 1 / -1; flex: 1 0 100%; width: 100%; height: 44px; min-height: 44px; }
+  body.home-page .search input { font-size: 16px; }
+  body.home-page .legend-item { min-height: 32px; padding: 4px 11px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.home-page .cover-sk-logo,
+  body.home-page .cover-da-logo { transition: none; }
+}

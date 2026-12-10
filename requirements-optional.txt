@@ -1,0 +1,19 @@
+# Unity bundle parsing and asset export
+UnityPy>=1.25
+# DOTABYSS CRI HCA audio decoding
+cricodecs>=1.2
+# PCM to AAC/M4A audio encoding
+numpy>=1.26
+av>=14
+# WebGL data compression
+brotli>=1.1
+# Signature verification and DOTABYSS update decryption
+cryptography>=41
+# DOTABYSS master data (MessagePack)
+msgpack>=1.0
+# Image processing and image-based tests
+Pillow>=10
+# Settings and panel QR codes
+qrcode>=7
+# Local mDNS discovery
+zeroconf>=0.132

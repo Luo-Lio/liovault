@@ -1,0 +1,55 @@
+"""__GAME_NAME__ 的游戏模块骨架。
+
+七个必选方法都必须存在。``discover``、``parse_catalog``、``classify`` 与
+``plan_dependencies`` 决定怎么发现和筛选资源；``convert``、``build_story`` 与
+``native_ui`` 可以暂时抛 ``NotImplementedError``，注册表仍会载入模块，但采集
+任务会如实失败。填完这些方法后再构建插件包。
+
+模块内部按 ``games.<id>.*`` 绝对导入自己的子模块，插件安装后仍能命中包内文件。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from core.module import BundleRef, Ctx, DownloadPlan
+
+#: 插件 id，与 ``plugin.json`` 保持一致。
+GAME_ID = "__PLUGIN_ID__"
+
+
+class _Module:
+    """游戏模块入口；方法签名见 ``core.module.GameModule``。"""
+
+    def discover(self, ctx: Ctx) -> dict[str, str]:
+        """返回 ``{"asset_version": ..., "catalog_url": ...}``。"""
+        raise NotImplementedError("实现官方清单发现逻辑")
+
+    def parse_catalog(self, raw: bytes) -> Any:
+        """解析官方清单字节。"""
+        raise NotImplementedError("实现清单解析")
+
+    def classify(self, key: str) -> dict[str, Any] | None:
+        """把 location key 分类为 ``{kind, section, group, role, tags}``。"""
+        raise NotImplementedError("实现资源分类")
+
+    def plan_dependencies(self, catalog: Any) -> DownloadPlan:
+        """由清单生成下载计划。"""
+        raise NotImplementedError("实现依赖规划")
+
+    def convert(self, bundle_ref: BundleRef, out: Path) -> list[Any]:
+        """把下载好的 bundle 导出为库文件。"""
+        raise NotImplementedError("实现资源导出")
+
+    def build_story(self, script_asset: Any) -> Any:
+        """把剧情脚本转换成 ``StoryProgram``。"""
+        raise NotImplementedError("实现剧情编译")
+
+    def native_ui(self) -> Any:
+        """返回原生 UI 规格。"""
+        raise NotImplementedError("实现原生 UI 规格")
+
+
+#: 注册表按 ``plugin.json`` 的 ``entry`` 取这个对象。
+MODULE = _Module()

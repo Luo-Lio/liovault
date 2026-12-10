@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="theme-color" content="#12100e" />
+<title>登录 · LioVault</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%2312100e'/%3E%3Ccircle cx='32' cy='32' r='21' fill='none' stroke='%23e9a43c' stroke-width='4' stroke-linecap='round' stroke-dasharray='98 34' transform='rotate(-52 32 32)'/%3E%3Cpath d='M32 18.5 34.9 29.1 45.5 32 34.9 34.9 32 45.5 29.1 34.9 18.5 32 29.1 29.1Z' fill='%23f5efe4'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/app/pages/login/style.css" />
+</head>
+<body class="gate-page">
+
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<main class="gate" id="main" tabindex="-1">
+  <header class="gate-head">
+    <svg class="gate-mark" viewBox="0 0 64 64" aria-hidden="true">
+      <rect width="64" height="64" rx="15" fill="#12100e"/>
+      <circle cx="32" cy="32" r="21" fill="none" stroke="#e9a43c" stroke-width="4" stroke-linecap="round" stroke-dasharray="98 34" transform="rotate(-52 32 32)"/>
+      <path d="M32 18.5 L34.9 29.1 L45.5 32 L34.9 34.9 L32 45.5 L29.1 34.9 L18.5 32 L29.1 29.1 Z" fill="#f5efe4"/>
+    </svg>
+    <span class="gate-id">
+      <span class="gate-name" translate="no">LioVault</span>
+      <span class="gate-sub">私人片库</span>
+    </span>
+  </header>
+
+  <section class="gate-card" aria-labelledby="gateTitle">
+    <h1 id="gateTitle">进入片库</h1>
+    <p class="gate-lede">这台设备还没有访问凭证。输入访问密码，或用设置「连接」里生成的配对码登录。</p>
+
+    <noscript>
+      <p class="gate-note" role="alert">需要启用 JavaScript 才能登录。</p>
+    </noscript>
+
+    <div class="gate-block">
+      <h2>访问密码</h2>
+      <form class="gate-form" id="passwordForm" novalidate>
+        <label class="gate-field" for="passwordInput">
+          <span class="gate-label">密码</span>
+          <input class="gate-input" id="passwordInput" name="password" type="password" autocomplete="current-password" aria-label="访问密码" required minlength="6" />
+        </label>
+        <button class="gate-submit" id="passwordSubmit" type="submit">用密码登录</button>
+      </form>
+      <p class="gate-status" id="passwordStatus" role="status"></p>
+    </div>
+
+    <p class="gate-or"><span>或</span></p>
+
+    <div class="gate-block">
+      <h2>配对码</h2>
+      <p class="gate-hint" id="pairingHint">8 位，形如 ABCD-EFGH。在设置「连接」里生成，10 分钟内有效，只能用一次。</p>
+      <form class="gate-form" id="pairingForm" novalidate>
+        <label class="gate-field" for="pairingInput">
+          <span class="gate-label">配对码</span>
+          <input class="gate-input gate-code" id="pairingInput" name="code" type="text" autocomplete="one-time-code" inputmode="text" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="ABCD-EFGH" aria-label="配对码" aria-describedby="pairingHint" required />
+        </label>
+        <button class="gate-submit" id="pairingSubmit" type="submit">用配对码登录</button>
+      </form>
+      <p class="gate-status" id="pairingStatus" role="status"></p>
+    </div>
+  </section>
+
+  <p class="gate-foot">凭证保存在这台设备的浏览器里。需要移除时，在设置「连接」的已登录设备里撤销。</p>
+</main>
+
+<script type="module" src="/app/pages/login/page.js"></script>
+</body>
+</html>

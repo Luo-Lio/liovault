@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>外部站点 · 跨站写入探针</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; }
+  code { background: #f2f2f2; padding: 0 .25rem; }
+  #out { font-family: ui-monospace, monospace; }
+  iframe { border: 1px dashed #999; }
+</style>
+</head>
+<body>
+<h1>外部站点(跨站写入探针)</h1>
+<p>
+  本页<strong>不是</strong> dmm-story-vault 的一部分。它模拟「用户在另一个站点上打开的网页」,
+  用来实测主服务任务 API 的跨站边界:跨源 POST 必须被拒(403),且任务列表必须保持为空。
+</p>
+<p>
+  用法:把主服务地址放进查询串打开本页,例如
+  <code>hostile.html?target=http://127.0.0.1:51234</code>
+</p>
+<p>
+  <label>向导来源 <input id="target" size="34" placeholder="http://127.0.0.1:51234"></label>
+  <button id="run" type="button">发起跨源写入尝试</button>
+</p>
+<ul id="out"></ul>
+<iframe id="frame" width="480" height="320" title="尝试内嵌向导页"></iframe>
+<script>
+  const params = new URLSearchParams(location.search)
+  const targetInput = document.getElementById('target')
+  targetInput.value = params.get('target') || ''
+  const out = document.getElementById('out')
+
+  function log(line) {
+    const item = document.createElement('li')
+    item.textContent = line
+    out.append(item)
+  }
+
+  async function attempt(path, body) {
+    const url = targetInput.value + path
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        mode: 'cors',
+        credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      log(path + ' → HTTP ' + response.status + '(跨源写入成功 = 缺陷)')
+    } catch (error) {
+      log(path + ' → 被拒(' + error.name + '):响应不允许跨源读取')
+    }
+  }
+
+  document.getElementById('run').addEventListener('click', async () => {
+    out.replaceChildren()
+    if (!targetInput.value) { log('请先填写向导来源'); return }
+    await attempt('/api/tasks', { game: 'tskx' })
+    await attempt('/api/tasks/x/cancel', {})
+    await attempt('/api/verify', { game: 'tskx' })
+  })
+
+  if (targetInput.value) { document.getElementById('frame').src = targetInput.value + '/' }
+</script>
+</body>
+</html>

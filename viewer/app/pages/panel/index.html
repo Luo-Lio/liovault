@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-motion="on">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="theme-color" content="#0b0b0c" />
+<title>控制面板 · LioVault</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%2312100e'/%3E%3Ccircle cx='32' cy='32' r='21' fill='none' stroke='%23e9a43c' stroke-width='4' stroke-linecap='round' stroke-dasharray='98 34' transform='rotate(-52 32 32)'/%3E%3Cpath d='M32 18.5 34.9 29.1 45.5 32 34.9 34.9 32 45.5 29.1 34.9 18.5 32 29.1 29.1Z' fill='%23f5efe4'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/app/home.css" />
+<link rel="stylesheet" href="/app/pages/panel/style.css" />
+</head>
+<body class="panel-page">
+
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<div class="console">
+  <header class="console-head">
+    <a class="brand" href="/" aria-label="返回片库">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="od-icon od-icon-18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 5.5h12M4 10h12M4 14.5h7" />
+          <circle cx="14.5" cy="14.5" r="1.6" fill="currentColor" stroke="none" />
+        </svg>
+      </span>
+      <span class="brand-text">
+        <span class="brand-name" translate="no">LioVault</span>
+        <span class="brand-sub">本地故事库</span>
+      </span>
+    </a>
+    <span class="console-tag">控制面板</span>
+    <div class="console-actions">
+      <button class="icon-btn theme-btn" id="themeBtn" type="button" aria-pressed="false" aria-label="切换到浅色">
+        <svg class="od-icon ic-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="3.4" />
+          <path d="M10 2.4v1.9M10 15.7v1.9M2.4 10h1.9M15.7 10h1.9M4.6 4.6l1.4 1.4M14 14l1.4 1.4M15.4 4.6L14 6M6 14l-1.4 1.4" />
+        </svg>
+        <svg class="od-icon ic-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15.6 12.4A6.2 6.2 0 0 1 7.6 4.4a6.2 6.2 0 1 0 8 8Z" />
+        </svg>
+      </button>
+      <a class="btn btn-ghost console-back" href="/">返回片库</a>
+    </div>
+  </header>
+
+  <main class="console-main" id="main" tabindex="-1">
+    <section class="status-deck" aria-labelledby="statusTitle">
+      <div class="status-lead">
+        <span class="status-lamp" aria-hidden="true"></span>
+        <div class="status-lead-text">
+          <h1 id="statusTitle">服务运行中</h1>
+          <p class="status-version" id="statusVersion" translate="no">LioVault</p>
+        </div>
+      </div>
+      <dl class="status-readouts">
+        <div>
+          <dt>端口</dt>
+          <dd id="statusPort">—</dd>
+        </div>
+        <div>
+          <dt>运行时长</dt>
+          <dd id="statusUptime">—</dd>
+        </div>
+        <div>
+          <dt>局域网客户端</dt>
+          <dd id="statusClients">—</dd>
+        </div>
+      </dl>
+      <p class="status-error" id="statusError" role="status" hidden></p>
+      <p class="status-note">关闭标签页不会停止服务，退出请用托盘菜单。</p>
+    </section>
+
+    <div class="connection-row">
+      <section class="panel access" aria-labelledby="accessTitle">
+        <div class="panel-head">
+          <h2 id="accessTitle">访问地址</h2>
+          <p class="panel-hint" id="accessHint">正在读取…</p>
+        </div>
+        <div class="access-body">
+          <div class="access-main">
+            <div class="url-row">
+              <code class="url" id="primaryUrl" translate="no">读取中…</code>
+              <button class="btn btn-ghost copy-btn" id="copyUrl" type="button" aria-label="复制访问地址" disabled>复制地址</button>
+            </div>
+            <p class="access-note" id="lanNote" hidden>其他局域网地址</p>
+            <ul class="url-list" id="lanUrls" hidden></ul>
+            <p class="access-note">手机和电脑必须能互相访问同一局域网。路由器的访客网络、AP 隔离或无线客户端隔离，电脑上的 VPN、安全客户端和防火墙，都可能让地址打不开；多网卡或 VPN 环境会列出多个地址，换一个能打开的地址试试。</p>
+          </div>
+          <figure class="qr">
+            <img id="qrImage" alt="扫码打开片库" width="180" height="180" hidden />
+            <figcaption class="qr-fallback" id="qrFallback">正在读取地址…</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="panel settings" aria-labelledby="settingsTitle">
+        <div class="panel-head">
+          <h2 id="settingsTitle">连接设置</h2>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">局域网访问</span>
+            <span class="setting-help">允许同一网络下的设备打开片库</span>
+          </div>
+          <button class="switch" id="lanSwitch" type="button" role="switch" aria-checked="false" aria-label="局域网访问" disabled>
+            <span class="switch-knob" aria-hidden="true"></span>
+          </button>
+        </div>
+        <dl class="setting-facts">
+          <div>
+            <dt>端口</dt>
+            <dd id="settingPort">—</dd>
+          </div>
+          <div>
+            <dt>绑定地址</dt>
+            <dd id="settingBind">—</dd>
+          </div>
+        </dl>
+        <p class="setting-status" id="lanStatus" role="status">正在读取服务信息…</p>
+      </section>
+    </div>
+
+    <section class="panel access-control" id="accessControl" aria-labelledby="accessControlTitle">
+      <div class="panel-head">
+        <h2 id="accessControlTitle">访问控制</h2>
+        <p class="panel-hint" id="authSummary" role="status">正在读取…</p>
+      </div>
+      <p class="auth-intro">远程设备只读观看；设置与访问控制仅限本机</p>
+      <div class="auth-grid">
+        <div class="auth-block">
+          <h3>访问密码</h3>
+          <p class="auth-state" id="passwordState">正在读取…</p>
+          <form class="auth-form" id="passwordForm" novalidate>
+            <label class="auth-field" for="passwordNew">
+              <span>新密码</span>
+              <input id="passwordNew" name="password" type="password" autocomplete="new-password" minlength="6" required placeholder="至少 6 位" />
+            </label>
+            <label class="auth-field" for="passwordConfirm">
+              <span>再输一次</span>
+              <input id="passwordConfirm" name="confirm" type="password" autocomplete="new-password" minlength="6" required />
+            </label>
+            <button class="btn btn-solid auth-submit" id="passwordSave" type="submit">设置密码</button>
+          </form>
+          <p class="auth-status" id="passwordStatus" role="status"></p>
+        </div>
+
+        <div class="auth-block auth-pairing">
+          <h3>配对码</h3>
+          <p class="auth-hint">给手机等新设备用。生成后在手机打开局域网地址的 /login 输入，10 分钟内有效，只能用一次。</p>
+          <button class="btn btn-ghost auth-submit" id="pairingCreate" type="button">生成配对码</button>
+          <div class="pairing" id="pairingBox" hidden>
+            <code class="pairing-code" id="pairingCode" translate="no">—</code>
+            <div class="pairing-actions">
+              <span class="pairing-expiry" id="pairingExpiry">—</span>
+              <button class="btn btn-ghost pairing-copy" id="pairingCopy" type="button" aria-label="复制配对码">复制</button>
+            </div>
+            <p class="pairing-hint" id="pairingHint">在手机浏览器打开局域网地址，进入 /login 输入这串配对码。</p>
+          </div>
+          <p class="auth-status" id="pairingStatus" role="status"></p>
+        </div>
+
+        <div class="auth-block auth-devices">
+          <h3>已配对设备</h3>
+          <ul class="device-list" id="deviceList" aria-label="已配对设备"></ul>
+          <p class="auth-empty" id="deviceEmpty" role="status">还没有已配对的设备</p>
+        </div>
+
+        <div class="auth-block auth-session">
+          <p class="auth-hint" id="sessionHint">局域网设备可以在这里退出登录；本机回环始终直接放行。</p>
+          <button class="btn btn-ghost auth-submit" id="logoutBtn" type="button">退出登录</button>
+          <p class="auth-status" id="logoutStatus" role="status"></p>
+        </div>
+      </div>
+    </section>
+
+    <div class="workbench">
+      <section class="log-panel" id="logPanel" aria-labelledby="logTitle">
+        <div class="panel-head log-head">
+          <div class="log-title">
+            <h2 id="logTitle">服务输出</h2>
+            <span class="live-dot" aria-hidden="true"></span>
+            <span class="log-state" id="logState">每 3 秒刷新</span>
+          </div>
+          <div class="log-actions">
+            <button class="btn btn-ghost" id="logPause" type="button" aria-pressed="false">暂停</button>
+            <button class="btn btn-ghost" id="diagnosticsBtn" type="button">导出诊断包</button>
+          </div>
+        </div>
+        <div class="log-body">
+          <div class="log-scroll" id="logScroll">
+            <ol class="log-lines" id="logLines" aria-label="服务日志"></ol>
+            <p class="log-empty" id="logEmpty" role="status">正在读取日志…</p>
+          </div>
+          <button class="log-jump" id="logJump" type="button" hidden>回到底部</button>
+        </div>
+        <p class="log-foot" id="logFoot">每 3 秒读取最近 200 行</p>
+      </section>
+
+      <section class="tasks-panel" id="tasksPanel" aria-labelledby="tasksTitle">
+        <div class="panel-head tasks-head">
+          <h2 id="tasksTitle">任务</h2>
+          <span class="panel-hint" id="taskCount">—</span>
+        </div>
+        <div class="tasks-scroll" id="tasksScroll">
+          <div class="task-groups" id="taskGroups"></div>
+          <p class="tasks-empty" id="tasksEmpty" role="status">正在读取任务…</p>
+        </div>
+      </section>
+    </div>
+
+    <section class="library-strip" aria-labelledby="libraryTitle">
+      <h2 id="libraryTitle">库状态</h2>
+      <dl class="library-facts">
+        <div>
+          <dt>游戏</dt>
+          <dd id="libGames">—</dd>
+        </div>
+        <div>
+          <dt>条目</dt>
+          <dd id="libEntries">—</dd>
+        </div>
+        <div>
+          <dt>占用</dt>
+          <dd id="libSize">—</dd>
+        </div>
+      </dl>
+      <a class="btn btn-solid" href="/">返回片库</a>
+      <p class="library-note" id="libraryNote" role="status">正在读取库统计…</p>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script type="module" src="/app/pages/panel/page.js"></script>
+</body>
+</html>

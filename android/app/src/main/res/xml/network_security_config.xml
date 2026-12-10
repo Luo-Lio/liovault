@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 后端是局域网明文 HTTP,基础配置放开明文(仅本 App);
+     观看层本体经 WebView 拦截从 APK assets 提供,不走网络。 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

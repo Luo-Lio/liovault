@@ -1,0 +1,57 @@
+/*
+ * R18 封面遮罩。
+ *
+ * 页面只在封面容器上挂 `data-r18-cover`，是否遮罩由 `<html data-r18>` 决定；
+ * 开关关闭时这里的所有规则都不生效，封面保持原样。缩略图用普通遮罩，舞台
+ * 背景用 `data-r18-cover="stage"`，模糊更重、标记缩到右上角，避免压住正文。
+ */
+
+[data-r18-cover] {
+  position: relative;
+}
+
+html[data-r18="masked"] [data-r18-cover] :is(img, canvas, video) {
+  filter: blur(12px) saturate(0.55) brightness(0.72);
+  transform: scale(1.08);
+  transform-origin: center;
+}
+
+html[data-r18="masked"] [data-r18-cover]::before {
+  content: "R18";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, #030824 48%, transparent);
+  color: #f4f0ff;
+  font-family: var(--font-mono, "Cascadia Mono", Consolas, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-indent: 0.22em;
+  pointer-events: none;
+}
+
+html[data-r18="masked"] [data-r18-cover="stage"] :is(img, canvas, video) {
+  filter: blur(28px) saturate(0.5) brightness(0.55);
+  transform: scale(1.12);
+}
+
+html[data-r18="masked"] [data-r18-cover="stage"]::before {
+  inset: 14px 14px auto auto;
+  width: 46px;
+  height: 22px;
+  border: 1px solid color-mix(in srgb, #ffffff 24%, transparent);
+  border-radius: 999px;
+  background: rgba(3, 8, 36, 0.66);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-indent: 0.12em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-r18="masked"] [data-r18-cover] :is(img, canvas, video) {
+    transform: none;
+  }
+}
