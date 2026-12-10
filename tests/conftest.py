@@ -81,6 +81,19 @@ def isolated_stats_cache(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolated_storage_root(monkeypatch):
+    """清除存储根的环境变量与进程内覆盖,避免测试之间串味。"""
+    monkeypatch.delenv("DSV_STORAGE_ROOT", raising=False)
+    from core import paths
+
+    paths.set_storage_root(None)
+    try:
+        yield
+    finally:
+        paths.set_storage_root(None)
+
+
+@pytest.fixture(autouse=True)
 def isolated_data_root(tmp_path_factory, monkeypatch):
     """把采集器默认可写数据根指到临时目录。
 
@@ -303,3 +316,11 @@ def tmp_library_published(tmp_library: pathlib.Path, source_ref: schema.SourceRe
     assert writer.verify_staging().ok
     writer.publish()
     return tmp_library
+
+
+@pytest.fixture(autouse=True)
+def isolated_cli_settings(monkeypatch):
+    """让 CLI 测试不读取本机真实 settings.json。"""
+    from host.settings import Settings
+
+    monkeypatch.setattr("collector.cli.load_settings", lambda: Settings())

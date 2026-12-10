@@ -55,12 +55,12 @@ Viewer 测试使用 Node 原生 test runner。测试通过注入 `fetch` 响应�
 在 `LioVault/` 目录启动观看服务：
 
 ```text
-python -m collector.cli serve --library <库根> --port 10721 --no-browser --no-tray
+python -m collector.cli serve --storage <存储根> --port 10721 --no-browser --no-tray
 ```
 
 `--no-browser` 不自动打开浏览器，`--no-tray` 不装托盘。启动后在主页设置的「连接」页管理局域网开关、访问地址与二维码、访问密码与配对码；`/panel` 仍可直接打开，查看日志、任务、库状态与诊断包。面板与二维码优先使用当前连接实际使用的网卡，多网卡或 VPN 环境可在 `lanAddress` 填具体本机地址，此时服务只绑并只公布该网卡。播放页加 `?debug=1` 打开指令检查器，游戏页的流畅模式共用 `localStorage` 的 `cg-smooth`。要开局域网，先在设置「连接」里设置访问密码或配好一台设备，否则开关会返回 400。凭证存在用户数据目录的 `auth.json`，删掉它会清空密码与全部已配对设备。日志写到用户数据目录的 `logs/liovault.log`，测试时可用 `DSV_LOG_DIR` 指到临时目录，避免污染本机日志。
 
-省略 `--library` 时，服务与其他子命令读取用户数据目录 `settings.json` 的 `libraryRoot`；该键为空才回退平台默认库。显式 `--library` 优先，且不写设置。设置文件损坏或 `libraryRoot` 不是绝对路径时命令直接报错，不回退默认库，以免采集写进另一座库。存储迁移与接管接口见[当前架构](architecture.md)的「存储位置」一节。
+省略 `--library` 时，服务与其他子命令读取用户数据目录 `settings.json` 的 `libraryRoot`；该键为空才回退平台默认库。显式 `--library` 优先，且不写设置。源码态不弹首次启动向导；要固定存储位置，用 `--storage` 写入设置，或用 `DSV_STORAGE_ROOT` 只覆盖本次进程。未设置存储根时保持旧行为，冻结态以启动目录为可写根，源码态以仓库根为可写根。设置文件损坏或 `libraryRoot` 不是绝对路径时命令直接报错，不回退默认库，以免采集写进另一座库。存储迁移与接管接口见[当前架构](architecture.md)的「存储位置」一节。
 
 ## 冻结包构建
 
@@ -74,7 +74,7 @@ python -B tools/build_smoke.py --require-vendor   # 发布构建，缺 vendor/ �
 
 `--icon` 指定 exe 图标，缺省读 `viewer/app/assets/brand/liovault.ico`；相对路径按 `LioVault/` 解析，文件不存在时构建前直接报错。图标随 `viewer/` 一起打进包，托盘运行时按资源根下的同名路径加载，加载失败时回退到程序化位图。托盘菜单只有「打开主页」与「退出」两项。
 
-构建命令以 `--windowed` 生成 GUI 子系统 exe：双击启动不创建命令行窗口；从 cmd/PowerShell 启动时，`collector.cli._attach_parent_console()` 附加父控制台，命令行子命令照常输出，资源管理器双击则保持静默。GUI 子系统下 cmd 与 PowerShell 不等待进程结束，需要按顺序执行或读取退出码时用 `start /wait` 或 `Start-Process -Wait`。exe 同目录放 `portable.txt` 时进入便携模式，`LOCALAPPDATA` 指到同目录 `user-data/`，`DSV_DATA_ROOT` 指到 exe 所在目录，测试包和随身目录用它隔离本机设置与资源。
+构建命令以 `--windowed` 生成 GUI 子系统 exe：双击启动不创建命令行窗口；从 cmd/PowerShell 启动时，`collector.cli._attach_parent_console()` 附加父控制台，命令行子命令照常输出，资源管理器双击则保持静默。GUI 子系统下 cmd 与 PowerShell 不等待进程结束，需要按顺序执行或读取退出码时用 `start /wait` 或 `Start-Process -Wait`。exe 同目录放 `portable.txt` 时进入便携模式，`LOCALAPPDATA` 指到同目录 `user-data/`，存储根设为 exe 所在目录：库在 `<exe>/library-root`，`data/`、`plugins/` 与 `updates/` 直接在 exe 目录下。`DSV_DATA_ROOT` 也指向 exe 所在目录，测试包和随身目录用它隔离本机设置与资源。
 
 `vendor/` 从仓库根打进包内 `vendor/`，含 Spine 与 Live2D 运行时；目录缺失时构建继续但打印警告，发布构建加 `--require-vendor` 后改为直接失败。源码包由 `tools/build_update.py` 打包时也会带上同级的 `vendor/`，同样支持 `--require-vendor`。
 

@@ -14,6 +14,7 @@ from collector.pipeline import (
     Scope,
     collect,
 )
+from core import paths as core_paths
 from core.cli_contract import CollectSetup, cli_handlers
 from core.fsutil import atomic_write_json
 from core.library.library_json import ensure_library
@@ -25,36 +26,39 @@ from core.library.uninstall import UninstallError, apply_uninstall, plan_uninsta
 from core.library.verify import VerifyReport, verify_generation
 from core.module import optional_capability
 from core.paths import (
-    APP_DIR_NAME,
     apply_portable_environment,
     default_cache_dir,
     default_catalog_cache_root,
     default_gap_report_path,
     default_index_path,
+    default_library_hint,
     default_library_path,
     default_report_path,
     default_vendor_root,
     resource_root,
+    set_storage_root,
+    storage_root,
     writable_root,
 )
 from core.plugins import PluginManager
 from core.registry import load_game_modules
+from host.first_run import prepare_storage
 from host.launcher import launch
-from host.settings import DEFAULT_PORT, SettingsError, load_settings
+from host.settings import DEFAULT_PORT, Settings, SettingsError, load_settings
 from host.single_instance import SingleInstance, activate_existing
 
 #: ``--library`` 缺省值的说明文本:先跟随设置里的 ``libraryRoot``,未配置时才用平台默认。
 _LIBRARY_HELP = (
     "库根目录;缺省跟随 settings.json 的 libraryRoot,"
-    "未配置时为平台用户数据目录下的 dmm-story-vault/library-root"
+    "未配置时为存储根下的 library-root"
 )
 
 #: CLI 进程内激活的插件管理器;源码态没有安装插件时为 ``None`` 等价。
 _ACTIVE_PLUGINS: PluginManager | None = None
 
 
-def _configured_library_path() -> Path | None:
-    """读取设置里的 ``libraryRoot``;未配置时返回 ``None``。
+def _settings_library_path(settings: Settings) -> Path | None:
+    """校验设置里的 ``libraryRoot``;未配置时返回 ``None``。
 
     设置文件损坏或库位置不是绝对路径时给出明确错误,不静默回退默认库:那会把
     采集写到另一座库里,而用户以为还在原位置。
@@ -68,13 +72,6 @@ def _configured_library_path() -> Path | None:
     复杂度:
         时间 O(文件大小),空间 O(1)。
     """
-    try:
-        settings = load_settings()
-    except SettingsError as exc:
-        raise SettingsError(
-            f"无法读取设置中的库位置({exc});请修复 settings.json,"
-            "或用 --library 显式指定库根"
-        ) from exc
     configured = settings.library_root.strip()
     if not configured:
         return None
@@ -87,7 +84,19 @@ def _configured_library_path() -> Path | None:
     return path
 
 
-def _library_arg(args: argparse.Namespace) -> Path:
+def _configured_library_path() -> Path | None:
+    """读取并校验设置里的 ``libraryRoot``;未配置时返回 ``None``。"""
+    try:
+        settings = load_settings()
+    except SettingsError as exc:
+        raise SettingsError(
+            f"无法读取设置中的库位置({exc});请修复 settings.json,"
+            "或用 --library 显式指定库根"
+        ) from exc
+    return _settings_library_path(settings)
+
+
+def _library_arg(args: argparse.Namespace, settings: Settings | None = None) -> Path:
     """解析库根:显式 ``--library`` 优先,否则跟随设置,最后才是平台默认。
 
     **惰性求值**是有意的:argparse 的 default 在构造解析器时求值,而
@@ -108,7 +117,11 @@ def _library_arg(args: argparse.Namespace) -> Path:
     """
     if args.library is not None:
         return args.library
-    configured = _configured_library_path()
+    configured = (
+        _settings_library_path(settings)
+        if settings is not None
+        else _configured_library_path()
+    )
     return configured if configured is not None else default_library_path()
 
 
@@ -130,11 +143,22 @@ def _default_library_path_hint() -> Path:
     configured = _configured_library_path()
     if configured is not None:
         return configured
-    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        data_root = Path(os.environ["LOCALAPPDATA"])
-    else:
-        data_root = Path.home() / ".local" / "share"
-    return data_root / APP_DIR_NAME / "library-root"
+    return default_library_hint()
+
+
+def _apply_storage_root_from_settings() -> None:
+    """按设置激活存储根；设置损坏时留给命令自己的错误路径处理。"""
+    try:
+        settings = load_settings()
+    except SettingsError:
+        return
+    if settings.storage_root:
+        set_storage_root(settings.storage_root)
+
+
+def _first_run_interactive() -> bool:
+    """只在冻结的 GUI 子系统双击启动时允许显示首次存储向导。"""
+    return core_paths._is_frozen() and sys.stdout is None
 
 
 def _plugin_manager() -> PluginManager:
@@ -375,6 +399,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     serve = sub.add_parser("serve")
     serve.add_argument("--library", type=Path, default=None, help=_LIBRARY_HELP)
+    serve.add_argument(
+        "--storage", type=Path, default=None,
+        help="存储根;缺省用 settings.json 的 storageRoot,首次启动会询问;设置后库根默认改到其下 library-root",
+    )
     serve.add_argument(
         "--port", type=int, default=None,
         help="只读服务监听端口;缺省用设置文件的端口(默认 10721),0 = 系统分配",
@@ -1027,8 +1055,8 @@ def _serve(args: argparse.Namespace) -> int:
     """启动单进程观看服务,Windows 下挂托盘常驻,其余平台前台阻塞。
 
     Args:
-        args: 解析后的 serve 参数(``library`` / ``port`` / ``no_browser`` /
-            ``no_tray`` / ``plugin_dir``)。
+        args: 解析后的 serve 参数(``library`` / ``storage`` / ``port`` /
+            ``no_browser`` / ``no_tray`` / ``plugin_dir``)。
 
     Returns:
         int: 正常退出(托盘退出/键盘中断)为 0。
@@ -1060,7 +1088,32 @@ def _serve(args: argparse.Namespace) -> int:
     tray = None
     _SHUTDOWN_EVENT.clear()
     try:
-        library_root = _library_arg(args)
+        settings = load_settings()
+        if args.storage is not None:
+            prepared = prepare_storage(
+                settings,
+                storage=args.storage,
+                pin_library=args.library is None,
+            )
+            if prepared is None:
+                raise RuntimeError("显式存储根准备失败")
+            settings = prepared
+        elif (
+            args.library is None
+            and not settings.storage_root
+            and storage_root() is None
+            and _first_run_interactive()
+        ):
+            prepared = prepare_storage(settings, interactive=True)
+            if prepared is None:
+                print("未选择存储位置,已退出", file=sys.stderr)
+                return 0
+            settings = prepared
+        if settings.storage_root:
+            set_storage_root(settings.storage_root)
+        global _ACTIVE_PLUGINS
+        _ACTIVE_PLUGINS = _plugin_manager()
+        library_root = _library_arg(args, settings)
         ensure_library(library_root)  # 服务自身只读;补写发生在启动前
         # 主页统计要扫全库文件(inode 去重),冷启动要几十秒。先起预热线程再打开
         # 浏览器,让首个 /stats.json 尽量命中缓存,而不是和浏览器请求同时解析。
@@ -1232,7 +1285,9 @@ def main(argv=None) -> int:
     parser = _parser()
     args = parser.parse_args(args_list)
     global _ACTIVE_PLUGINS
-    _ACTIVE_PLUGINS = _plugin_manager()
+    if args.command != "serve":
+        _apply_storage_root_from_settings()
+        _ACTIVE_PLUGINS = _plugin_manager()
     if args.command == "migrate-library" and not args.to_flat:
         if args.library_root is None:
             parser.error("旧派生目录迁移必须指定 --library-root")

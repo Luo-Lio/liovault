@@ -17,9 +17,52 @@ _GAME_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 #: 测试借此把默认路径整体重定向到临时目录,不覆盖真实 ``data/``。
 WRITABLE_ROOT_ENV = "DSV_DATA_ROOT"
 
+#: 用户选择的存储根环境变量名。
+STORAGE_ROOT_ENV = "DSV_STORAGE_ROOT"
+
 #: 便携模式标记文件名。放在冻结 exe 同目录时,用户数据、可写数据与默认库
 #: 都改到 exe 所在目录,不读取本机已安装版本的设置。
 PORTABLE_MARKER = "portable.txt"
+
+_STORAGE_ROOT: Path | None = None
+
+
+def set_storage_root(path: str | os.PathLike[str] | None) -> Path | None:
+    """设置进程内存储根;传入 ``None`` 或空白字符串时清空。
+
+    Args:
+        path: 绝对存储目录,或用于清空的 ``None``/空白字符串。
+
+    Returns:
+        Path | None: 已保存的路径;清空时为 ``None``。
+
+    Raises:
+        ValueError: 路径展开后不是绝对路径。
+    """
+    global _STORAGE_ROOT
+    if path is None or (isinstance(path, str) and not path.strip()):
+        _STORAGE_ROOT = None
+        return None
+    root = Path(path).expanduser()
+    if not root.is_absolute():
+        raise ValueError(f"存储根必须是绝对路径: {path}")
+    _STORAGE_ROOT = root
+    return root
+
+
+def storage_root() -> Path | None:
+    """返回存储根;环境变量优先于进程内设置。
+
+    Raises:
+        ValueError: 非空环境变量展开后不是绝对路径。
+    """
+    override = os.environ.get(STORAGE_ROOT_ENV, "").strip()
+    if override:
+        root = Path(override).expanduser()
+        if not root.is_absolute():
+            raise ValueError(f"存储根必须是绝对路径: {override}")
+        return root
+    return _STORAGE_ROOT
 
 
 def _is_frozen() -> bool:
@@ -67,8 +110,9 @@ def apply_portable_environment(
 ) -> Path | None:
     """启用便携模式所需的环境变量。
 
-    ``LOCALAPPDATA`` 改到 ``<exe>/user-data``,``DSV_DATA_ROOT`` 改到 exe 所在
-    目录。两者都在进程内生效,调用后创建的设置、库、插件与更新状态都留在包内。
+    ``LOCALAPPDATA`` 改到 ``<exe>/user-data``,``DSV_DATA_ROOT`` 与
+    ``DSV_STORAGE_ROOT`` 改到 exe 所在目录。库落在 ``<exe>/library-root``;
+    用户数据仍位于 ``<exe>/user-data/dmm-story-vault``。
 
     Args:
         executable: 冻结程序路径;``None`` 时取 ``sys.executable``。
@@ -85,6 +129,7 @@ def apply_portable_environment(
         return None
     os.environ["LOCALAPPDATA"] = str(root / "user-data")
     os.environ[WRITABLE_ROOT_ENV] = str(root)
+    os.environ[STORAGE_ROOT_ENV] = str(root)
     return root
 
 
@@ -129,16 +174,19 @@ def default_vendor_root() -> Path:
 def _writable_root() -> Path:
     """返回默认可写数据根目录。
 
-    环境变量 ``DSV_DATA_ROOT`` 非空时优先取它(测试用来把默认路径隔离到临时
-    目录,避免覆盖真实 ``data/reports/`` 等数据);未设置或为空时保持既有行为。
+    存储根非空时优先取存储根;否则使用 ``DSV_DATA_ROOT``。两个来源都未设置
+    时保持既有冻结态/源码态行为。
 
     Returns:
-        Path: 环境变量指定的目录;否则冻结态为当前工作目录,源码态为发布目录
-        的同级 Git 工作区根目录。
+        Path: 存储根、环境变量指定的数据根,或冻结态当前工作目录/源码态发布
+        目录的同级 Git 工作区根目录。
 
     复杂度:
         时间/空间 O(1)。
     """
+    root = storage_root()
+    if root is not None:
+        return root
     override = os.environ.get(WRITABLE_ROOT_ENV, "").strip()
     if override:
         return Path(override)
@@ -152,8 +200,8 @@ def writable_root() -> Path:
     私有 ``_writable_root``,服务层不应直接依赖私有名。
 
     Returns:
-        Path: 环境变量 ``DSV_DATA_ROOT`` 指定的目录;否则冻结态为当前工作目录,
-        源码态为发布目录的父目录。
+        Path: 生效的存储根;未设置时为 ``DSV_DATA_ROOT`` 指定目录,再否则冻结
+        态为当前工作目录、源码态为发布目录的父目录。
 
     复杂度:
         时间/空间 O(1)。
@@ -241,17 +289,34 @@ def default_catalog_cache_root(game: str) -> Path:
     return _writable_root() / "data" / "cache" / _game_segment(game)
 
 
-def default_library_path() -> Path:
-    """返回**可写库目录**的默认路径(平台用户数据目录,**首次调用即创建**)。
+def default_library_hint() -> Path:
+    """返回默认库目录但不创建目录;存储根优先于平台用户数据目录。
 
     取值:
 
+    - 已设置存储根:``<storage-root>/library-root``;
     - Windows:``%LOCALAPPDATA%/dmm-story-vault/library-root``;
     - 其余平台(以及 Windows 上 ``LOCALAPPDATA`` 缺失时):
       ``~/.local/share/dmm-story-vault/library-root``。
 
-    **不得用** ``Path.cwd()``:冻结态从只读安装目录双击时,cwd 可能不可写
-    (历史实现用 cwd,已废弃)。
+    Returns:
+        Path: 库根目录(不保证存在)。
+
+    复杂度:
+        时间/空间 O(1)。
+    """
+    root = storage_root()
+    if root is not None:
+        return root / "library-root"
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        data_root = Path(os.environ["LOCALAPPDATA"])
+    else:
+        data_root = Path.home() / ".local" / "share"
+    return data_root / APP_DIR_NAME / "library-root"
+
+
+def default_library_path() -> Path:
+    """返回默认库目录并创建它;已设置存储根时位于其 ``library-root`` 下。
 
     Returns:
         Path: 库根目录(**已创建**)。
@@ -262,11 +327,7 @@ def default_library_path() -> Path:
     复杂度:
         时间/空间 O(1)(一次 mkdir 系统调用)。
     """
-    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        root = Path(os.environ["LOCALAPPDATA"]) / APP_DIR_NAME
-    else:
-        root = Path.home() / ".local" / "share" / APP_DIR_NAME
-    path = root / "library-root"
+    path = default_library_hint()
     path.mkdir(parents=True, exist_ok=True)
     return path
 

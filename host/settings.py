@@ -15,7 +15,10 @@
 - ``downloadWorkers``:下载并发数,缺省 16(范围 1-32);
 - ``taskRetentionDays``:任务记录保留天数,缺省 7(范围 3-365);
 - ``libraryRoot``:库根路径(空串 = 用默认)。**只读**:库位置只能通过
-  ``/api/library/*`` 的迁移/接管流程修改,``POST /api/settings`` 会明确拒绝。
+  ``/api/library/*`` 的迁移/接管流程修改,``POST /api/settings`` 会明确拒绝;
+- ``storageRoot``:存储根(资源库、清单、缓存、报告、插件与更新的父目录;
+  空串 = 尚未选择,首次启动向导或 ``serve --storage`` 会写入)。同样只读,
+  ``POST /api/settings`` 拒绝直接修改。
 
 程序更新源是构建常量,见 :data:`core.identity.REPOSITORY`,不在设置里。
 旧版本文件里的 ``keepGenerations`` 仍会被忽略(未知键忽略),不再对外暴露。
@@ -70,6 +73,8 @@ class Settings:
         task_retention_days: 任务记录保留天数(3-365)。
         library_root: 库根路径字符串;空串 = 用 :func:`default_library_path`。
             只能由存储迁移/接管流程写入。
+        storage_root: 存储根字符串;空串 = 尚未选择。资源库、清单、缓存、
+            报告、插件与更新都放在它下面,只能由首次启动向导或 CLI 写入。
     """
 
     port: int = DEFAULT_PORT
@@ -78,6 +83,7 @@ class Settings:
     download_workers: int = DEFAULT_DOWNLOAD_WORKERS
     library_root: str = ""
     task_retention_days: int = DEFAULT_TASK_RETENTION_DAYS
+    storage_root: str = ""
 
     def to_dict(self) -> dict:
         """转成落盘 JSON 文档。
@@ -96,6 +102,7 @@ class Settings:
             "downloadWorkers": self.download_workers,
             "taskRetentionDays": self.task_retention_days,
             "libraryRoot": self.library_root,
+            "storageRoot": self.storage_root,
         }
 
     @classmethod
@@ -150,8 +157,22 @@ class Settings:
         library_root = data.get("libraryRoot", base.library_root)
         if not isinstance(library_root, str):
             raise SettingsError(f"libraryRoot={library_root!r} 必须是字符串")
+        storage_root = data.get("storageRoot", base.storage_root)
+        if not isinstance(storage_root, str):
+            raise SettingsError(f"storageRoot={storage_root!r} 必须是字符串")
+        if storage_root:
+            storage_path = Path(storage_root).expanduser()
+            if not storage_path.is_absolute():
+                raise SettingsError(f"storageRoot={storage_root!r} 必须是绝对路径")
+            storage_root = str(storage_path)
         return cls(
-            port, lan_enabled, lan_address, workers, library_root, retention
+            port=port,
+            lan_enabled=lan_enabled,
+            lan_address=lan_address,
+            download_workers=workers,
+            library_root=library_root,
+            task_retention_days=retention,
+            storage_root=storage_root,
         )
 
 

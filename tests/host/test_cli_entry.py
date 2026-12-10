@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from collector.cli import _default_library_path_hint, _library_arg, main
+from collector.cli import _default_library_path_hint, _first_run_interactive, _library_arg, main
 from collector.paths import default_library_path, default_vendor_root
 
 
@@ -213,6 +213,96 @@ def test_default_library_hint_follows_settings_without_creating(monkeypatch, tmp
     )
     assert _default_library_path_hint() == configured
     assert not configured.exists()
+
+
+def test_first_run_interactive_is_false_in_source_mode(monkeypatch):
+    """源码态即使没有标准输出也不弹首次存储向导。"""
+    monkeypatch.setattr("collector.cli.core_paths._is_frozen", lambda: False)
+    monkeypatch.setattr(sys, "stdout", None)
+    assert _first_run_interactive() is False
+
+
+def test_library_arg_uses_supplied_settings_library_root(tmp_path):
+    """serve 已读出的设置应直接提供库根，不重复读盘。"""
+    from host.settings import Settings
+
+    configured = tmp_path / "configured-lib"
+    args = SimpleNamespace(library=None)
+    assert _library_arg(args, Settings(library_root=str(configured))) == configured
+
+
+def test_serve_storage_flag_passes_root_to_prepare_storage(monkeypatch, tmp_path):
+    """serve --storage 把显式根交给首次启动准备函数。"""
+    from host.settings import Settings
+
+    calls = []
+    selected = tmp_path / "selected"
+
+    def fake_prepare(settings, **kwargs):
+        calls.append((settings, kwargs))
+        return Settings(storage_root=str(selected), library_root=str(selected / "library-root"))
+
+    monkeypatch.setattr("collector.cli.prepare_storage", fake_prepare)
+    monkeypatch.setattr("collector.cli.ensure_library", lambda _root: None)
+    monkeypatch.setattr("collector.cli.launch", lambda *args, **kwargs: _FakeLauncher(*args, **kwargs))
+    monkeypatch.setattr(
+        "collector.cli._wait_forever",
+        lambda: (_ for _ in ()).throw(KeyboardInterrupt()),
+    )
+    instance = _FakeSingleInstance(acquired=True)
+    monkeypatch.setattr("collector.cli.SingleInstance", lambda: instance, raising=False)
+
+    assert main(["serve", "--storage", str(selected), "--no-tray", "--no-browser"]) == 0
+    assert calls and calls[0][1] == {"storage": selected, "pin_library": True}
+    assert instance.released is True
+
+
+def test_serve_with_configured_storage_does_not_open_first_run(monkeypatch, tmp_path):
+    """settings 已有 storageRoot 时，即使满足双击条件也不调用向导。"""
+    from host.settings import Settings
+
+    configured = tmp_path / "configured-storage"
+    monkeypatch.setattr(
+        "collector.cli.load_settings",
+        lambda: Settings(storage_root=str(configured), library_root=str(configured / "library-root")),
+    )
+    monkeypatch.setattr("collector.cli._first_run_interactive", lambda: True)
+    monkeypatch.setattr(
+        "collector.cli.prepare_storage",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("不应调用首次向导")),
+    )
+    monkeypatch.setattr("collector.cli.ensure_library", lambda _root: None)
+    monkeypatch.setattr("collector.cli.launch", lambda *args, **kwargs: _FakeLauncher(*args, **kwargs))
+    monkeypatch.setattr(
+        "collector.cli._wait_forever",
+        lambda: (_ for _ in ()).throw(KeyboardInterrupt()),
+    )
+    instance = _FakeSingleInstance(acquired=True)
+    monkeypatch.setattr("collector.cli.SingleInstance", lambda: instance, raising=False)
+
+    assert main(["serve", "--no-tray", "--no-browser"]) == 0
+    assert instance.released is True
+
+
+def test_serve_cancelled_first_run_exits_and_releases_instance(monkeypatch, capsys):
+    """向导取消后服务退出，并在 finally 中释放单实例锁。"""
+    calls = []
+    monkeypatch.setattr("collector.cli._first_run_interactive", lambda: True)
+    monkeypatch.setattr(
+        "collector.cli.prepare_storage",
+        lambda settings, **kwargs: (calls.append(kwargs), None)[1],
+    )
+    monkeypatch.setattr(
+        "collector.cli._plugin_manager",
+        lambda: (_ for _ in ()).throw(AssertionError("取消后不应初始化插件")),
+    )
+    instance = _FakeSingleInstance(acquired=True)
+    monkeypatch.setattr("collector.cli.SingleInstance", lambda: instance, raising=False)
+
+    assert main(["serve"]) == 0
+    assert calls == [{"interactive": True}]
+    assert "未选择存储位置,已退出" in capsys.readouterr().err
+    assert instance.released is True
 
 
 class _FakeSingleInstance:

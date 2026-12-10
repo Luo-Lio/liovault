@@ -33,6 +33,8 @@ def test_defaults_port_10721_lan_off():
     assert s.task_retention_days == 7
     assert s.to_dict()["taskRetentionDays"] == 7
     assert s.library_root == ""
+    assert s.storage_root == ""
+    assert s.to_dict()["storageRoot"] == ""
     assert not hasattr(s, "keep_generations")
 
 
@@ -49,13 +51,14 @@ def test_roundtrip_save_and_load(_settings_dir):
         Settings(
             port=1234, lan_enabled=True, download_workers=16,
             library_root="D:/lib", task_retention_days=30,
+            storage_root=str(_settings_dir / "storage"),
         )
     )
     s = load_settings()
     assert (
         s.port, s.lan_enabled, s.download_workers, s.library_root,
-        s.task_retention_days,
-    ) == (1234, True, 16, "D:/lib", 30)
+        s.task_retention_days, s.storage_root,
+    ) == (1234, True, 16, "D:/lib", 30, str(_settings_dir / "storage"))
     assert json.loads((_settings_dir / "settings.json").read_text(encoding="utf-8"))[
         "taskRetentionDays"
     ] == 30
@@ -89,6 +92,22 @@ def test_legacy_keep_generations_is_ignored(_settings_dir):
     assert s.port == 1234
     save_settings(s)
     assert "keepGenerations" not in json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_legacy_settings_without_storage_root_use_empty_default(_settings_dir):
+    """旧设置文件缺少 ``storageRoot`` 时取空串。"""
+    path = _settings_dir / "settings.json"
+    path.write_text('{"schema": 1, "port": 1234}\n', encoding="utf-8")
+
+    assert load_settings().storage_root == ""
+
+
+def test_storage_root_rejects_relative_path_and_non_string():
+    """存储根必须是字符串绝对路径。"""
+    with pytest.raises(SettingsError, match=r"storageRoot=.*绝对路径"):
+        Settings.from_dict({"storageRoot": "relative/storage"})
+    with pytest.raises(SettingsError, match=r"storageRoot=.*字符串"):
+        Settings.from_dict({"storageRoot": 9})
 
 
 def test_corrupt_file_raises_not_overwritten(_settings_dir):

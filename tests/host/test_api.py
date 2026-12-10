@@ -852,6 +852,16 @@ def test_settings_rejects_library_root_change(settings_host):
     assert calls["applied"] == []
 
 
+def test_settings_rejects_storage_root_change(settings_host):
+    """``storageRoot`` 不能经 ``/api/settings`` 修改,必须走首次向导或 CLI。"""
+    host, holder, calls = settings_host
+    response = post(host, "/api/settings", {"storageRoot": "D:/other-storage"})
+    assert response.status == 400
+    assert "首次启动向导" in response.body.decode("utf-8")
+    assert holder["current"].storage_root == ""
+    assert calls["applied"] == []
+
+
 def test_settings_endpoints_absent_without_wiring(api_host):
     """未装配设置的服务:读写都是 503(不假装成功)。"""
     assert get(api_host, "/api/settings").status == 503

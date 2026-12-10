@@ -55,6 +55,32 @@ def test_writable_root_prefers_env_override(tmp_path, monkeypatch):
     assert paths._writable_root() == root
 
 
+def test_storage_root_env_precedes_data_root(tmp_path, monkeypatch):
+    """``DSV_STORAGE_ROOT`` 环境变量优先于旧的 ``DSV_DATA_ROOT``。"""
+    storage = tmp_path / "storage"
+    data_root = tmp_path / "data-root"
+    monkeypatch.setenv(paths.STORAGE_ROOT_ENV, str(storage))
+    monkeypatch.setenv(paths.WRITABLE_ROOT_ENV, str(data_root))
+
+    assert paths.storage_root() == storage
+    assert paths._writable_root() == storage
+
+
+def test_storage_root_process_override_precedes_data_root_and_clears(tmp_path, monkeypatch):
+    """进程内存储根覆盖旧数据根,清空后回落到 ``DSV_DATA_ROOT``。"""
+    storage = tmp_path / "storage"
+    data_root = tmp_path / "data-root"
+    monkeypatch.setenv(paths.WRITABLE_ROOT_ENV, str(data_root))
+
+    assert paths.set_storage_root(storage) == storage
+    assert paths.storage_root() == storage
+    assert paths._writable_root() == storage
+
+    assert paths.set_storage_root(None) is None
+    assert paths.storage_root() is None
+    assert paths._writable_root() == data_root
+
+
 @pytest.mark.skipif(paths._is_frozen(), reason="源码态才以发布目录同级为默认可写根")
 @pytest.mark.parametrize("value", ["", "   "])
 def test_writable_root_ignores_blank_env(monkeypatch, value):

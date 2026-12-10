@@ -47,6 +47,10 @@ def merge_settings_doc(current: Settings, patch: dict) -> Settings:
         # 库位置不是普通设置:直接改字符串不会迁移/校验目录,也不会切换运行中的
         # 服务。只允许走 /api/library/migrate 或 /api/library/adopt。
         raise ValueError("库位置请通过存储接口修改")
+    if "storageRoot" in patch:
+        # 存储根决定资源、清单、缓存、插件与更新的落点;只改字符串不会复制
+        # 现有数据,也不会重启相关服务。它由首次启动向导或显式 --storage 写入。
+        raise ValueError("存储位置请通过首次启动向导或 --storage 修改")
     doc = current.to_dict()
     doc.pop("schema", None)
     for key in (

@@ -40,7 +40,7 @@ def test_portable_root_ignores_source_mode(tmp_path):
 
 
 def test_apply_portable_environment_redirects_paths(tmp_path, monkeypatch):
-    """便携模式把用户数据与可写根都改到 exe 目录。"""
+    """便携模式把用户数据、存储根与可写根都改到 exe 目录。"""
     exe = _fake_exe(tmp_path)
     (tmp_path / paths.PORTABLE_MARKER).write_text("", encoding="utf-8")
     monkeypatch.setenv("LOCALAPPDATA", r"C:\real-user-data")
@@ -51,6 +51,7 @@ def test_apply_portable_environment_redirects_paths(tmp_path, monkeypatch):
     assert root == tmp_path.resolve()
     assert os.environ["LOCALAPPDATA"] == str(tmp_path / "user-data")
     assert os.environ[paths.WRITABLE_ROOT_ENV] == str(tmp_path)
+    assert os.environ[paths.STORAGE_ROOT_ENV] == str(tmp_path)
 
 
 def test_apply_portable_environment_leaves_normal_mode(tmp_path, monkeypatch):
@@ -58,15 +59,17 @@ def test_apply_portable_environment_leaves_normal_mode(tmp_path, monkeypatch):
     exe = _fake_exe(tmp_path)
     monkeypatch.setenv("LOCALAPPDATA", r"C:\real-user-data")
     monkeypatch.delenv(paths.WRITABLE_ROOT_ENV, raising=False)
+    monkeypatch.delenv(paths.STORAGE_ROOT_ENV, raising=False)
 
     assert paths.apply_portable_environment(exe, frozen=True) is None
     assert os.environ["LOCALAPPDATA"] == r"C:\real-user-data"
     assert paths.WRITABLE_ROOT_ENV not in os.environ
+    assert paths.STORAGE_ROOT_ENV not in os.environ
 
 
 @pytest.mark.skipif(os.name != "nt", reason="LOCALAPPDATA 只在 Windows 生效")
 def test_default_library_follows_portable_user_data(tmp_path, monkeypatch):
-    """启用后默认库落在包内 user-data,而不是本机真实库。"""
+    """启用后默认库落在 exe 同级,而不是本机真实库或 user-data。"""
     exe = _fake_exe(tmp_path)
     (tmp_path / paths.PORTABLE_MARKER).write_text("", encoding="utf-8")
     monkeypatch.setenv("LOCALAPPDATA", r"C:\real-user-data")
@@ -75,5 +78,5 @@ def test_default_library_follows_portable_user_data(tmp_path, monkeypatch):
     paths.apply_portable_environment(exe, frozen=True)
     library = paths.default_library_path()
 
-    assert library == tmp_path / "user-data" / paths.APP_DIR_NAME / "library-root"
+    assert library == tmp_path / "library-root"
     assert library.is_dir()

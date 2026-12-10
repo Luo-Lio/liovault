@@ -76,6 +76,10 @@ android -> viewer 静态文件和 host HTTP 契约
 
 ## 存储位置
 
+`host/first_run.py` 负责首次启动的存储根选择。冻结 exe 双击启动且设置里没有 `storageRoot`、环境变量也没有 `DSV_STORAGE_ROOT` 时，先弹出目录选择窗口；选定后在目标目录下建立 `library-root/`、`data/`、`plugins/` 与 `updates/`，并把路径写进 `settings.json` 的 `storageRoot`。取消选择直接退出，下次启动重新询问。源码态和带控制台启动不弹向导，保持原来的默认路径。检测到旧库或旧的 `data/`、`plugins/`、`updates/` 时，向导提供迁移到新目录、继续使用旧位置与退出三个选项：迁移先复制到目标布局的暂存位置，全部复制并校验通过后才登记新存储根，旧数据保留；迁移期间显示进度，失败或校验不通过时继续使用旧位置，`storageRoot` 不写入。
+
+存储根下的目录固定为 `library-root/`（资源库）、`data/`（下载清单、缓存与报告）、`plugins/`（已安装插件）、`updates/`（程序更新下载与状态）。`%LOCALAPPDATA%\dmm-story-vault` 只保留 `settings.json`、`logs/`、`auth.json`、任务记录与统计缓存等用户数据。`DSV_STORAGE_ROOT` 可覆盖存储根，`DSV_DATA_ROOT` 只在未设置存储根时作为可写根。
+
 `host/library_location.py` 负责查询、迁移与接管。接口只在运行服务的本机开放，局域网来源一律 403：
 
 - `GET /api/library/location`：当前库路径、占用、可用空间、可写状态与 `libraryId`。占用统计在进程内缓存 60 秒，设置页反复打开不重复遍历。
@@ -88,7 +92,7 @@ android -> viewer 静态文件和 host HTTP 契约
 
 迁移或接管登记后先冻结任务队列，避免复制途中还有写入落进旧库：有 `pending` / `running` 下载任务时直接返回 409，让用户先完成或取消；冻结期间新建采集、安装与更新任务返回 409（`TaskManager` 抛 `TaskBlocked`）。任务完成或失败后自动解冻，不需要重启。
 
-迁移或接管成功后由 `host/launcher.py` 的 `Launcher.switch_library` 做活切换：先落盘新的 `libraryRoot`，再停旧 `LibraryHost`，在同一端口启动新实例；新实例起不来时恢复旧实例与旧设置。设置、凭证、任务日志、任务历史与 CLI 回调由 Launcher 跨实例持有，切换后 `/config.json`、`/api/apps`、`/stats.json` 与 `/api/games/*` 读新库，托盘 URL 不变。`libraryRoot` 只能由这条流程写入，`POST /api/settings` 会拒绝该键（400），`GET /api/settings` 仍返回当前值。
+迁移或接管成功后由 `host/launcher.py` 的 `Launcher.switch_library` 做活切换：先落盘新的 `libraryRoot`，再停旧 `LibraryHost`，在同一端口启动新实例；新实例起不来时恢复旧实例与旧设置。设置、凭证、任务日志、任务历史与 CLI 回调由 Launcher 跨实例持有，切换后 `/config.json`、`/api/apps`、`/stats.json` 与 `/api/games/*` 读新库，托盘 URL 不变。`libraryRoot` 只能由存储位置迁移、接管与首次启动的存储根布局写入，`POST /api/settings` 会拒绝该键（400）；`storageRoot` 同样只能由首次启动向导与 `--storage` 写入，接口一并拒绝。便携模式通过环境变量覆盖存储根，不写设置。`GET /api/settings` 仍返回当前值。
 
 前端选择目录沿用 `POST /api/import/pick` 的 `kind=directory`，拿到路径后再提交迁移或接管。路径选择器本身只在本机可用。
 

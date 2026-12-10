@@ -1728,6 +1728,7 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
   var settingsAboutVersion = $("#settingsAboutVersion");
   var settingsUpdateOpen = $("#settingsUpdateOpen");
   var storagePath = $("#storagePath");
+  var storageRootPath = $("#storageRootPath");
   var storageMeta = $("#storageMeta");
   var storageJobNote = $("#storageJobNote");
   var storageMigrateBtn = $("#storageMigrateBtn");
@@ -1825,6 +1826,7 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
 
   function applySettingsDoc(doc) {
     if (!doc) return;
+    if (storageRootPath) storageRootPath.textContent = doc.storageRoot ? doc.storageRoot : "未设置（旧版布局）";
     var workers = workersText(doc);
     if (workers) {
       if (settingsWorkers) settingsWorkers.value = workers;
