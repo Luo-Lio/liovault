@@ -333,7 +333,9 @@ test('任务 API:listTasks 校验形状,startTask 202 取 id 且 4xx 带详情,c
       return { ok: true, status: 200, json: async () => ({ tasks: [{ id: 't1' }] }) }
     }
     if (url === '/api/tasks' && options.method === 'POST') {
-      if (options.body.includes('bad')) return { ok: false, status: 400, json: async () => ({ detail: '范围不合法' }) }
+      if (options.body.includes('bad')) {
+        return { ok: false, status: 400, text: async () => JSON.stringify({ detail: '范围不合法' }) }
+      }
       return { ok: true, status: 202, json: async () => ({ id: 'task-9' }) }
     }
     if (String(url).endsWith('/cancel')) return { ok: true, status: 200, json: async () => ({ cancelled: true }) }
@@ -345,6 +347,38 @@ test('任务 API:listTasks 校验形状,startTask 202 取 id 且 4xx 带详情,c
   assert.equal(await cancelTask('task-9', { fetchImpl }), true)
   assert.equal(calls[1][1].method, 'POST')
   assert.equal(calls[1][1].headers['Content-Type'], 'application/json')
+})
+
+test('任务 API:纯文本错误正文进入提示,HTTP 409 重复任务可被页面识别', async () => {
+  const body = '409 这组资源已经在下载任务里了,不用重复创建;已有任务 abc123'
+  const fetchImpl = async () => ({ ok: false, status: 409, text: async () => body })
+  await assert.rejects(
+    startTask({ game: 'dotabyss', groups: ['g'] }, { fetchImpl }),
+    /HTTP 409\b[\s\S]*已有任务 abc123/u,
+  )
+
+  const longBody = 'x'.repeat(2000)
+  const longFetch = async () => ({ ok: false, status: 409, text: async () => longBody })
+  await assert.rejects(startTask({ game: 'dotabyss', groups: ['g'] }, { fetchImpl: longFetch }), (error) => {
+    assert.equal(error.message, '起任务失败(HTTP 409 ' + longBody.slice(0, 200) + ')')
+    return true
+  })
+
+  const brokenFetch = async () => ({ ok: false, status: 409, text: async () => { throw new Error('stream') } })
+  await assert.rejects(startTask({ game: 'dotabyss', groups: ['g'] }, { fetchImpl: brokenFetch }), (error) => {
+    assert.equal(error.message, '起任务失败(HTTP 409)')
+    return true
+  })
+})
+
+test('任务 API:JSON 错误正文仍取 detail', async () => {
+  const fetchImpl = async () => ({
+    ok: false, status: 409, text: async () => JSON.stringify({ detail: '已有任务 json-1' }),
+  })
+  await assert.rejects(
+    startTask({ game: 'dotabyss', groups: ['g'] }, { fetchImpl }),
+    /HTTP 409 已有任务 json-1/u,
+  )
 })
 
 test('任务 API:坏形状响应显式失败', async () => {

@@ -514,6 +514,30 @@ export async function listTasks({ fetchImpl = globalThis.fetch } = {}) {
   return doc.tasks
 }
 
+/** 错误响应正文的最大提示长度,避免把整页 HTML 塞进错误消息。 */
+const MAX_ERROR_DETAIL_LENGTH = 200
+
+/**
+ * 读取失败响应的正文:优先取 JSON 的 detail,否则用裁剪后的纯文本。
+ * 正文读取失败时返回空串,不抛二次异常。
+ * @param {Response} response - fetch 响应。
+ * @returns {Promise<string>} 可直接拼进错误消息的正文。
+ */
+async function readErrorDetail(response) {
+  let text
+  try { text = await response.text() } catch { return "" }
+  if (typeof text !== "string") return ""
+  const trimmed = text.trim()
+  if (!trimmed) return ""
+  try {
+    const doc = JSON.parse(trimmed)
+    if (doc && typeof doc.detail === "string" && doc.detail.trim()) {
+      return doc.detail.trim().slice(0, MAX_ERROR_DETAIL_LENGTH)
+    }
+  } catch { /* 正文不是 JSON,按纯文本处理 */ }
+  return trimmed.slice(0, MAX_ERROR_DETAIL_LENGTH)
+}
+
 /**
  * 起一个下载任务。
  * @param {object} payload - buildDownloadPayload 的产出。
@@ -528,8 +552,7 @@ export async function startTask(payload, { fetchImpl = globalThis.fetch } = {}) 
     credentials: "same-origin",
   })
   if (response.status !== 202) {
-    let detail = ""
-    try { detail = (await response.json()).detail || "" } catch { /* 忽略正文解析失败 */ }
+    const detail = await readErrorDetail(response)
     throw new Error("起任务失败(HTTP " + response.status + (detail ? " " + detail : "") + ")")
   }
   const doc = await response.json()
