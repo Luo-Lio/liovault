@@ -206,6 +206,9 @@ class Launcher:
         advertiser = getattr(host, "advertiser", None)
         if advertiser is not None:
             advertiser.stop()
+        game_update = getattr(host, "game_update", None)
+        if game_update is not None:
+            game_update.stop_background_check()
         host.stop()
         get_logger("host").info("服务停止")
 
@@ -374,6 +377,10 @@ class Launcher:
             old_advertiser = getattr(old_host, "advertiser", None)
             if old_advertiser is not None:
                 old_advertiser.stop()
+            old_game_update = getattr(old_host, "game_update", None)
+            if old_game_update is not None:
+                # 旧库的后台检查循环必须停掉，否则切库后它还会定时更新旧库。
+                old_game_update.stop_background_check()
             old_host.stop()
             try:
                 new_host.start()
@@ -615,6 +622,10 @@ class Launcher:
         except OSError as exc:
             get_logger("host").error("回滚旧库服务失败: %s", exc)
             return
+        old_game_update = getattr(old_host, "game_update", None)
+        if old_game_update is not None:
+            # 切库时已停掉旧库的后台检查；回滚成功后要重新拉起。
+            old_game_update.start_background_check()
         self._host = old_host
         self.readonly_port = old_host.port
         self.url = f"http://127.0.0.1:{self.readonly_port}/"

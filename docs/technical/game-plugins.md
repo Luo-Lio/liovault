@@ -63,7 +63,7 @@ seed/
 
 按需任务还会走增量观看清单：流水线只导出本次范围，写入 `<game>/derived/view/overlay.json`，不发布新代际。
 
-插件有两种接入方式。TSKX 声明 `build_generation_artifacts`，流水线在写清单前调用它；函数接受 `chapters` 关键字时只传本次选中的章节，插件把对应的章节剧情程序放进返回映射的 `story/<章节>.json`。DOTABYSS 声明 `build_overlay_artifacts(index, root, *, chapters, previous_catalog)`，返回 `{"files": {相对路径: {"data": 字节, "role": 角色}}, "catalog": 目录补丁}`。流水线把 `files` 写到游戏树的 `derived/` 下并登记为增量条目，把 `catalog` 补丁存进 `overlay.json` 的 `catalog` 字段。补丁只带相对基础目录有变化的行，观看层启动时把它叠加到基础 `catalog.json` 上再统一校验。这样下载一章或一组语音只需编译本次内容，不需要重编整库剧情，也不需要额外重建目录。
+插件有两种接入方式。TSKX 声明 `build_generation_artifacts`，流水线在写清单前调用它；函数接受 `chapters` 关键字时只传本次选中的章节，插件把对应的章节剧情程序放进返回映射的 `story/<章节>.json`。DOTABYSS 声明 `build_overlay_artifacts(index, root, *, chapters, previous_catalog)`，返回 `{"files": {相对路径: {"data": 字节, "role": 角色}}, "catalog": 目录补丁}`。流水线把 `files` 写到游戏树的 `derived/` 下并登记为增量条目，把 `catalog` 补丁存进 `overlay.json` 的 `catalog` 字段。补丁只带相对基础目录有变化的行，观看层启动时把它叠加到基础 `catalog.json` 上再统一校验。这样下载一章或一组语音只需编译本次内容，不需要重编整库剧情，也不需要额外重建目录。overlay 条目只保存路径与角色，字节数记 0、摘要留空；插件要按未知大小处理，不能拿 0 做完整性校验，否则上一轮按需下载的素材在下一轮增量目录里会变成不可用。
 
 `files` 的条目可以带 `"replace": True`：目标路径已存在且内容不同时原地原子替换，而不是按普通固定路径拒绝覆盖。目录与剧情程序都引用同一路径的派生文档要用它，例如 DOTABYSS 的立绘场景；替换后所有引用同时拿到新内容。不声明时仍按摘要与大小判断，内容不同直接报冲突。
 

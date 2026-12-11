@@ -191,6 +191,58 @@ def test_check_treats_metadata_snapshot_as_not_installed(tmp_path, monkeypatch):
     assert "目录快照" in str(exc.value)
 
 
+def test_background_check_starts_light_for_stale_manifest(tmp_path, monkeypatch):
+    """清单投影陈旧但版本已是最新时，后台也要自动跑一次基础资料。"""
+    center, _, _ = _center(tmp_path, {"tskx": "星骑士"})
+    monkeypatch.setattr(
+        center,
+        "_check_unlocked",
+        lambda force=True: {"games": [{
+            "id": "tskx",
+            "state": "current",
+            "applyable": False,
+            "manifestStale": True,
+        }]},
+    )
+
+    class _Provider:
+        """只声明使用下载清单；后台检查据此判断是否处理清单陈旧。"""
+
+        uses_manifest = True
+
+    monkeypatch.setattr(center, "_providers", lambda: {"tskx": _Provider()})
+    calls: list[tuple[str, str]] = []
+
+    def start(game, mode=None):
+        """记录自动更新的游戏与范围。"""
+        calls.append((game, mode))
+        return "task-1"
+
+    monkeypatch.setattr(center, "apply", start)
+    center._background_check()
+
+    assert calls == [("tskx", "light")]
+    assert center._background_state["started"] == [{
+        "game": "tskx",
+        "task": "task-1",
+        "mode": "light",
+        "reason": "manifest-stale",
+    }]
+
+
+def test_background_loop_stops_on_request(tmp_path, monkeypatch):
+    """停止信号置位后，后台循环不再触发检查。"""
+    center, _, _ = _center(tmp_path, {"tskx": "星骑士"})
+    checks: list[bool] = []
+    monkeypatch.setattr(center, "_background_check", lambda: checks.append(True))
+    center.background_interval = 0.01
+    center.start_background_check()
+    center.stop_background_check()
+
+    assert checks  # 启动后至少跑过一次
+    assert center._background_thread is None
+
+
 def test_check_reports_plugin_import_error_as_contract_failure(tmp_path, monkeypatch):
     """插件依赖缺失时给出可读的契约错误，而不是裸的 ModuleNotFoundError。"""
     center, _, _ = _center(tmp_path, {"dotabyss": "像素深渊"})

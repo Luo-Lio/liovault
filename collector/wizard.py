@@ -779,7 +779,7 @@ def refresh_index_manifest(
         if should_cancel is not None and _accepts_keyword(refresh, "should_cancel"):
             options["should_cancel"] = should_cancel
         try:
-            conclusion, _doc, _candidate = refresh(
+            conclusion, doc, _candidate = refresh(
                 cdn,
                 cache_dir,
                 index_path,
@@ -788,6 +788,33 @@ def refresh_index_manifest(
         except CancelRequested as exc:
             raise Cancelled("用户取消") from exc
         check_cancel()
+        # 插件只负责按 catalog 重建清单；catalog 本身不含 bundle 摘要。已安装
+        # 库存在且索引身份与本次官方身份一致时，用 active index 的
+        # ``source_bundles`` 把 sha256 补回去，否则增量复用会判定旧包全部
+        # 不可复用，规则小改动也会引起整库重下。
+        if (
+            library_root is not None
+            and isinstance(doc, dict)
+            and isinstance(doc.get("entries"), list)
+        ):
+            expected_version = str(doc.get("source_asset_version") or "")
+            expected_hash = str(doc.get("catalog_hash") or "")
+            if expected_version and expected_hash:
+                check_cancel()
+                indexed = _fill_index_digests(
+                    library_root,
+                    game,
+                    doc,
+                    expected_asset_version=expected_version,
+                    expected_catalog_hash=expected_hash,
+                )
+                if indexed:
+                    atomic_write_json(PathType(index_path), doc)
+                    if on_progress is not None and emit_progress:
+                        on_progress(ProgressEvent(
+                            "merge", 1, 1,
+                            f"从当前索引补入 {indexed} 个 bundle 的摘要",
+                        ))
         return conclusion
 
     if opener is None:

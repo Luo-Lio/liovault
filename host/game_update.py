@@ -77,6 +77,9 @@ class GameUpdateCenter:
         # 启动后台检查与 HTTP 请求可能同时进来:同一时刻只允许一次网络检查。
         self._check_lock = threading.Lock()
         self._background_thread: threading.Thread | None = None
+        #: 后台自动检查间隔；服务长期运行时也要发现官方清单与资源更新。
+        self.background_interval = 6 * 60 * 60
+        self._background_stop = threading.Event()
         self._background_state: dict[str, Any] = {
             "running": False,
             "startedAt": "",
@@ -473,12 +476,12 @@ class GameUpdateCenter:
     # --- 启动后台检查 ----------------------------------------------------------
 
     def start_background_check(self) -> None:
-        """服务启动后在后台检查一次官方版本，并自动更新基础资料。
+        """启动后台检查循环，定期检查官方版本并自动更新基础资料。
 
-        与程序更新检查同一模式:立即返回,不阻塞启动;版本有更新的游戏会自动
-        启动 ``light`` 任务(角色头像、名字与剧情列表),完整资源仍由用户手动
-        下载。网络错误写进 :attr:`_background_state`,不向线程外抛。已有检查
-        在跑时直接返回。
+        与程序更新检查同一模式:立即返回,不阻塞启动;版本有更新或下载清单
+        陈旧的游戏会自动启动 ``light`` 任务(角色头像、名字与剧情列表),
+        完整资源仍由用户手动下载。网络错误写进 :attr:`_background_state`,
+        不向线程外抛。已有循环在跑时直接返回。
 
         Returns:
             None
@@ -489,13 +492,37 @@ class GameUpdateCenter:
         thread = self._background_thread
         if thread is not None and thread.is_alive():
             return
+        # 每个循环持有自己的停止事件。旧循环可能还卡在一次网络检查里，
+        # 这里不能复用并清除同一个事件，否则旧线程醒来后会继续跑。
+        stop = threading.Event()
+        self._background_stop = stop
         thread = threading.Thread(
-            target=self._background_check,
+            target=self._background_loop,
+            args=(stop,),
             name="game-update-check",
             daemon=True,
         )
         self._background_thread = thread
         thread.start()
+
+    def stop_background_check(self) -> None:
+        """通知后台检查循环退出；不等待正在进行的网络检查。
+
+        服务停止或切换存储根时调用。线程是守护线程，网络请求的剩余部分不会
+        阻止进程退出；这里只缩短 join 时间，避免关闭页面被远端超时拖住。
+        """
+        self._background_stop.set()
+        thread = self._background_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+        self._background_thread = None
+
+    def _background_loop(self, stop: threading.Event) -> None:
+        """按间隔重复后台检查；收到本循环的停止信号后退出。"""
+        while not stop.is_set():
+            self._background_check()
+            if stop.wait(self.background_interval):
+                return
 
     def _background_check(self) -> None:
         """后台检查主体:检查版本,并对有更新的游戏自动启动基础资料更新。"""
@@ -531,7 +558,18 @@ class GameUpdateCenter:
             provider = providers.get(game)
             if provider is None:
                 continue
-            if item.get("state") != "available" or item.get("applyable") is not True:
+            version_update = (
+                item.get("state") == "available"
+                and item.get("applyable") is True
+            )
+            # 资源版本相同但清单投影规则或官方条目变了时，state 仍是 current；
+            # 这种情况也要自动重建清单并跑一次基础资料，否则新角色/新章节
+            # 只会在用户手动点“更新下载清单”后才出现。
+            projection_stale = (
+                item.get("manifestStale") is True
+                and bool(provider.uses_manifest)
+            )
+            if not version_update and not projection_stale:
                 continue
             if self._has_active_task(game):
                 # 用户已经在跑别的任务时不要插队；本次启动保持原任务。
@@ -558,7 +596,12 @@ class GameUpdateCenter:
             except Exception as exc:
                 errors.append({"game": game, "message": _readable_error(exc)})
             else:
-                started.append({"game": game, "task": task_id, "mode": "light"})
+                started.append({
+                    "game": game,
+                    "task": task_id,
+                    "mode": "light",
+                    "reason": "version" if version_update else "manifest-stale",
+                })
         self._background_state.update({
             "running": False,
             "finishedAt": _utc_now(),
@@ -585,6 +628,8 @@ class GameUpdateCenter:
             index_path,
             opener=self.opener,
             library_root=self.library_root,
+            games_root=self.games_root,
+            plugins=self.plugins,
         )
 
     def _registered_game(

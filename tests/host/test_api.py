@@ -540,6 +540,123 @@ def test_refresh_index_manifest_passes_fresh_install_only_when_supported(
         assert calls[-1]["fresh_install"] is (True if label == "new" else None)
 
 
+def test_refresh_index_manifest_backfills_digests_from_active_index(
+    monkeypatch, tmp_path
+):
+    """插件重建清单后从当前索引补摘要，避免规则升级触发整库重下。"""
+    index_path = tmp_path / "index.json"
+    document = {
+        "game": "dotabyss",
+        "rules_version": 4,
+        "source_asset_version": "15634",
+        "catalog_hash": "a" * 64,
+        "entries": [{
+            "key": "asset-key",
+            "bundle_refs": [{"name": "bundle-a", "sha256": ""}],
+        }],
+    }
+
+    class _Entry:
+        """插件刷新只返回按 catalog 重建的清单，不带 bundle 摘要。"""
+
+        def refresh_download_manifest(
+            self, cdn, cache_dir, index_path, *, on_progress=None
+        ):
+            """返回待补摘要的清单对象。"""
+            return "已是最新 15634", document, None
+
+    def fill(library_root, game, doc, **kwargs):
+        """模拟从 active index 找到同身份的 bundle 摘要。"""
+        doc["entries"][0]["bundle_refs"][0]["sha256"] = "b" * 64
+        return 1
+
+    events = []
+    monkeypatch.setattr(
+        wizard_module, "load_game_modules", lambda root: {"dotabyss": _Entry()}
+    )
+    monkeypatch.setattr(wizard_module, "_fill_index_digests", fill)
+
+    conclusion = wizard_module.refresh_index_manifest(
+        "dotabyss",
+        "https://cdn.invalid/",
+        tmp_path / "cache",
+        index_path,
+        games_root=tmp_path / "games",
+        library_root=tmp_path / "library",
+        on_progress=events.append,
+    )
+
+    assert conclusion == "已是最新 15634"
+    written = json.loads(index_path.read_text(encoding="utf-8"))
+    assert written["entries"][0]["bundle_refs"][0]["sha256"] == "b" * 64
+    assert any(
+        str(getattr(event, "message", "")).startswith("从当前索引补入")
+        for event in events
+    )
+
+
+def test_refresh_index_manifest_generic_path_writes_rebuilt_document(
+    monkeypatch, tmp_path
+):
+    """没有专用刷新流程的插件走通用快照路径，重建后必须真正写入清单。"""
+    index_path = tmp_path / "index.json"
+
+    class _Catalog:
+        """只提供 ``keys`` 三段式列表的 catalog 替身。"""
+
+        keys = ((1, "str", "asset-key"),)
+
+    class _Plan:
+        """没有跳过任何键的下载计划替身。"""
+
+        skipped = 0
+
+    class _Entry:
+        """只具备通用快照能力的模块替身。"""
+
+        def fetch_snapshot(self, cdn, cache_dir, opener, refresh=False):
+            """返回不联网的最小快照。"""
+            return {"main_bytes": b"main", "sound_bytes": b"sound", "hash_text": "a" * 64}
+
+        def asset_version(self, main_bytes, sound_bytes):
+            """返回新的官方资源版本。"""
+            return "v2"
+
+        def parse_catalogs(self, main_bytes, sound_bytes):
+            """返回一条可下载的目录键。"""
+            return _Catalog()
+
+        def plan_for_keys(self, catalog, keys):
+            """接受全部目录键。"""
+            return _Plan()
+
+        def build_download_manifest(self, snapshot, plan, skipped):
+            """按官方身份重建下载清单。"""
+            return {
+                "game": "tskx",
+                "source_asset_version": "v2",
+                "catalog_hash": "a" * 64,
+                "entries": [{"key": "asset-key", "bundle_refs": []}],
+            }
+
+    monkeypatch.setattr(
+        wizard_module, "load_game_modules", lambda root: {"tskx": _Entry()}
+    )
+
+    conclusion = wizard_module.refresh_index_manifest(
+        "tskx",
+        "https://cdn.invalid/",
+        tmp_path / "cache",
+        index_path,
+        games_root=tmp_path / "games",
+    )
+
+    assert conclusion == "无 → v2"
+    written = json.loads(index_path.read_text(encoding="utf-8"))
+    assert written["source_asset_version"] == "v2"
+    assert [row["key"] for row in written["entries"]] == ["asset-key"]
+
+
 def test_refresh_index_manifest_times_out_generic_snapshot(monkeypatch, tmp_path):
     """通用 fetch_snapshot 的 opener 带超时，官方清单卡住时任务以失败退出。"""
     seen: dict[str, float | None] = {}
