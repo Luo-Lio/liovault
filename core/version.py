@@ -20,7 +20,7 @@ from pathlib import Path
 from core.paths import resource_root
 
 #: 当前程序版本。发布程序包时由发布工具读取并写入更新清单。
-APP_VERSION = "0.7.21"
+APP_VERSION = "0.7.22"
 
 #: 版本号允许的前导 ``v``、三段数字、可选预发布与构建元数据。
 _VERSION_RE = re.compile(
