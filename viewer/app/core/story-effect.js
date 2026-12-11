@@ -150,6 +150,11 @@ export function parseStoryEffect(doc) {
     const label = `演出特效 layers[${index}]`
     try {
       const layer = record(raw, label)
+      const tintRecord = layer.tint === undefined ? undefined : record(layer.tint, `${label}.tint`)
+      const tint = tintRecord === undefined ? undefined : {
+        main: finiteList(tintRecord.main ?? [1, 1, 1, 1], 4, `${label}.tint.main`),
+        emission: finiteList(tintRecord.emission ?? [0, 0, 0, 1], 4, `${label}.tint.emission`),
+      }
       layers.push({
         name: layer.name === undefined
           ? ''
@@ -173,6 +178,7 @@ export function parseStoryEffect(doc) {
         size: record(layer.size ?? {}, `${label}.size`),
         color: record(layer.color ?? {}, `${label}.color`),
         rotation: record(layer.rotation ?? {}, `${label}.rotation`),
+        ...(tint ? { tint } : {}),
       })
     } catch {
       // 单层参数不全就跳过这一层；剩多少层就画多少层。

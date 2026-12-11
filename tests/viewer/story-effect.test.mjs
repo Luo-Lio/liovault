@@ -58,6 +58,17 @@ test('演出特效:合法文档通过,缺省字段按约定补齐', () => {
   assert.equal(first.blend, 'alpha')
 })
 
+test('演出特效:tint 透传,缺失时不带字段', () => {
+  const parsed = parseStoryEffect(doc({
+    layers: [
+      layer({ tint: { main: [1, 0.5, 0.25, 0.75], emission: [2, 2, 2, 1] } }),
+      layer({ name: 'plain' }),
+    ],
+  }))
+  assert.deepEqual(parsed.layers[0].tint, { main: [1, 0.5, 0.25, 0.75], emission: [2, 2, 2, 1] })
+  assert.equal('tint' in parsed.layers[1], false)
+})
+
 test('演出特效:format / schema / version 不匹配都拒绝', () => {
   assert.throws(() => parseStoryEffect(doc({ format: 'dotabyss-effect' })), /format/u)
   assert.throws(() => parseStoryEffect(doc({ schema: 2 })), /schema/u)

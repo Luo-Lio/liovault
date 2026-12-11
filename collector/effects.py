@@ -340,6 +340,47 @@ def _emitting(particles: Any) -> bool:
     return bool(emission.get("enabled"))
 
 
+def _tint(components: list[Any]) -> dict[str, Any] | None:
+    """读粒子节点上材质颜色脚本的主贴图色与自发光色。
+
+    每个粒子节点挂一个 ``MonoBehaviour``，``_mainTexColor`` 与
+    ``_emissionMapColor`` 是 Unity 颜色四元组；粒子的最终颜色是贴图、
+    起始色与这两个颜色的乘积。找不到时返回 ``None``，播放层按白色处理。
+
+    Args:
+        components: 该节点的组件表（含 ``None`` 占位）。
+
+    Returns:
+        dict | None: ``{"main": [...], "emission": [...]}``；节点上没有
+        这样的脚本时为 ``None``。
+    """
+
+    def rgba(color: Any, default: tuple[float, float, float, float]) -> list[float]:
+        if not isinstance(color, dict):
+            return list(default)
+        return [
+            _number(color.get(channel, default[index]))
+            for index, channel in enumerate("rgba")
+        ]
+
+    for item in components:
+        if item is None or item.type.name != "MonoBehaviour":
+            continue
+        try:
+            data = item.parse_as_dict()
+        except Exception:
+            continue
+        main = data.get("_mainTexColor")
+        emission = data.get("_emissionMapColor")
+        if not isinstance(main, dict) and not isinstance(emission, dict):
+            continue
+        return {
+            "main": rgba(main, (1.0, 1.0, 1.0, 1.0)),
+            "emission": rgba(emission, (0.0, 0.0, 0.0, 1.0)),
+        }
+    return None
+
+
 def _layer(
     game: Any,
     components: list[Any],
@@ -413,6 +454,9 @@ def _layer(
     }
     for key, field in LAYER_MODULES:
         layer[key] = data.get(field) or {}
+    tint = _tint(components)
+    if tint is not None:
+        layer["tint"] = tint
     return layer
 
 

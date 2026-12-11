@@ -201,6 +201,37 @@ export function sizeScale(layer) {
 }
 
 /**
+ * 取一层的综合染色。
+ *
+ * Unity 里粒子颜色是三部分相乘：材质脚本的主贴图色（``tint.main``）、
+ * 粒子起始色（``startColor``）与贴图本身；自发光色（``tint.emission``）
+ * 再以加色叠一遍。导出文档没有 ``tint`` 时按白色无染色处理，与旧文档兼容。
+ * 起始色只取 ``maxColor``：双色随机（``TwoColors``）逐颗不同的部分画不出来，
+ * 按上限色近似。
+ *
+ * @param {object} layer - 层参数。
+ * @returns {{r: number, g: number, b: number, a: number, glow: number}}
+ *   逐通道乘子（0–1）与自发光强度（0–1）。
+ */
+export function particleTint(layer) {
+  const clamp01 = (value) => Math.max(0, Math.min(1, value))
+  const channel = (value, fallback) => {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : fallback
+  }
+  const main = layer?.tint?.main || [1, 1, 1, 1]
+  const start = layer?.initial?.startColor?.maxColor || {}
+  const emission = layer?.tint?.emission || [0, 0, 0, 1]
+  return {
+    r: clamp01(channel(main[0], 1) * channel(start.r, 1)),
+    g: clamp01(channel(main[1], 1) * channel(start.g, 1)),
+    b: clamp01(channel(main[2], 1) * channel(start.b, 1)),
+    a: clamp01(channel(main[3], 1) * channel(start.a, 1)),
+    glow: clamp01(((channel(emission[0], 0) + channel(emission[1], 0) + channel(emission[2], 0)) / 3) / 2),
+  }
+}
+
+/**
  * 一段演出特效的播放实例。
  *
  * 画布固定按设计稿尺寸排布，再由 CSS 铺满宿主，因此脚本坐标不需要按视口换算。
@@ -222,6 +253,7 @@ export class StoryParticles {
     this.start = start
     this.document = doc
     this.images = new Map()
+    this.tinted = new Map()
     this.disposed = false
     this.failed = false
     this.frame = 0
@@ -262,6 +294,46 @@ export class StoryParticles {
     this.frame = 0
     this.canvas.remove()
     this.images.clear()
+    this.tinted.clear()
+  }
+
+  /**
+   * 取一层实际要画的贴图：按该层染色把原图乘一遍并缓存。
+   *
+   * 同一张贴图被多层共用时各层颜色不同（如 RomanceShine 的白色方块被染成
+   * 粉、黄、蓝、紫），所以缓存按层序号存。染色画布建不出来（测试替身、
+   * 画布不可用）时退回原图，至少不丢画面。
+   *
+   * @param {object} layer - 层参数。
+   * @param {number} layerIndex - 层序号。
+   * @returns {HTMLImageElement|HTMLCanvasElement|null} 可绘制对象；贴图未就绪时为 ``null``。
+   */
+  layerImage(layer, layerIndex) {
+    if (this.tinted.has(layerIndex)) return this.tinted.get(layerIndex)
+    const image = this.images.get(layer.file)
+    if (!image) return null
+    const tint = particleTint(layer)
+    let result = image
+    if (tint.r !== 1 || tint.g !== 1 || tint.b !== 1) {
+      try {
+        const canvas = this.document.createElement('canvas')
+        canvas.width = image.naturalWidth || image.width
+        canvas.height = image.naturalHeight || image.height
+        const context = canvas.getContext('2d')
+        if (!context || !(canvas.width > 0) || !(canvas.height > 0)) throw new Error('染色画布不可用')
+        context.drawImage(image, 0, 0)
+        context.globalCompositeOperation = 'multiply'
+        context.fillStyle = `rgb(${Math.round(tint.r * 255)}, ${Math.round(tint.g * 255)}, ${Math.round(tint.b * 255)})`
+        context.fillRect(0, 0, canvas.width, canvas.height)
+        context.globalCompositeOperation = 'destination-in'
+        context.drawImage(image, 0, 0)
+        result = canvas
+      } catch {
+        result = image
+      }
+    }
+    this.tinted.set(layerIndex, result)
+    return result
   }
 
   /**
@@ -317,7 +389,7 @@ export class StoryParticles {
    * @returns {boolean} 是否画了一颗。
    */
   paintParticle(context, layer, layerIndex, id, born, time) {
-    const image = this.images.get(layer.file)
+    const image = this.layerImage(layer, layerIndex)
     if (!image) return false
     const seed = id + layerIndex * 541
     const initial = layer.initial || {}
@@ -353,11 +425,11 @@ export class StoryParticles {
       ? particleSample(initial.startSizeY, 0, seed + 7) * factor * unit * scaleY
       : size
     if (!(size > 0) || !(height > 0)) return true
-    const start = initial.startColor?.maxColor || { r: 1, g: 1, b: 1, a: 1 }
+    const tint = particleTint(layer)
     const fade = layer.color?.enabled
       ? particleGradient(layer.color.gradient?.maxGradient, t, true)
       : 1
-    const alpha = Math.max(0, Math.min(1, (Number(start.a ?? 1) || 0) * fade))
+    const alpha = Math.max(0, Math.min(1, tint.a * fade))
     if (!(alpha > 0)) return true
     const rotation = particleSample(initial.startRotation, 0, seed + 8)
       + (layer.rotation?.enabled ? particleSample(layer.rotation.curve, t, seed) * age : 0)
@@ -369,6 +441,12 @@ export class StoryParticles {
     context.rotate(rotation)
     context.globalAlpha = alpha
     context.drawImage(image, -size / 2, -height / 2, size, height)
+    if (tint.glow > 0) {
+      // 自发光按加色再叠一遍；画布颜色封顶在 255，HDR 部分只保留亮度感。
+      context.globalCompositeOperation = 'lighter'
+      context.globalAlpha = alpha * tint.glow
+      context.drawImage(image, -size / 2, -height / 2, size, height)
+    }
     context.restore()
     return true
   }
