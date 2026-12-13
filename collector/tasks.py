@@ -24,6 +24,7 @@ import dataclasses
 import enum
 import hashlib
 import json
+import logging
 import threading
 import time
 import uuid
@@ -36,6 +37,8 @@ from collector.pipeline import Cancelled, ProgressEvent
 from collector.task_logs import TaskLogStore
 from core.library.presentation import user_safe_text
 from core.timeutil import utc_now as _utc_now
+
+_LOGGER = logging.getLogger("dsv.collector.tasks")
 
 __all__ = [
     "DuplicateTaskError",
@@ -235,6 +238,8 @@ class TaskManager:
         self._game_queues: dict[str, list[str]] = {}
         self._records: dict[str, TaskRecord] = {}
         self._cancellations: dict[str, threading.Event] = {}
+        # 后台自动任务(启动时的基础资料更新等)标记;用户任务提交时让位。
+        self._background: dict[str, bool] = {}
         # 迁移/接管期间冻结新任务;None 表示正常接受。
         self._blocked_reason: str | None = None
 
@@ -340,12 +345,15 @@ class TaskManager:
         with self._lock:
             self._finished_retention = max(0.0, value)
 
-    def start(self, payload: dict) -> str:
+    def start(self, payload: dict, *, background: bool = False) -> str:
         """登记一个新任务并在后台线程启动 runner,立即返回任务 id。
 
         Args:
             payload: 任务参数(``game`` 记入 ``TaskRecord.game``,其余键记入
                 ``TaskRecord.scope``)。
+            background: 是否为后台自动任务(例如启动时的基础资料更新)。
+                后台任务在同游戏有用户任务提交时会被请求取消,把队列让给
+                用户;用户任务本身不受影响。
 
         Returns:
             str: 新任务 id(``uuid4().hex``)。
@@ -356,7 +364,7 @@ class TaskManager:
             DuplicateTaskError: 同游戏、同范围的资源已有活动任务在跑。
 
         复杂度:
-            时间/空间 O(payload 大小)。
+            时间/空间 O(payload 大小 + 活动任务数)。
         """
         if not isinstance(payload, dict):
             raise TypeError(f"payload 必须是 dict,收到 {type(payload).__name__}")
@@ -381,6 +389,7 @@ class TaskManager:
             fingerprint=fingerprint,
         )
         cancellation = threading.Event()
+        preempted: list[str] = []
         with self._lock:
             # 冻结与登记共用一把锁:冻结返回后不会再有新任务溜进来。
             self._raise_if_blocked_locked()
@@ -396,8 +405,26 @@ class TaskManager:
                     )
             self._records[task_id] = record
             self._cancellations[task_id] = cancellation
+            self._background[task_id] = bool(background)
             self._game_queues.setdefault(game, []).append(task_id)
+            # 用户任务优先:同游戏的后台自动任务让位,不再让一次长时间
+            # 基础资料更新把导入、手动更新一直压在 pending。
+            if not background:
+                for other_id, is_background in self._background.items():
+                    if not is_background or other_id == task_id:
+                        continue
+                    other = self._records.get(other_id)
+                    if (
+                        other is None
+                        or other.game != game
+                        or other.state not in ACTIVE_STATES
+                    ):
+                        continue
+                    self._cancellations[other_id].set()
+                    preempted.append(other_id)
             self._turn.notify_all()
+        for other_id in preempted:
+            self._append_task_log(other_id, "后台任务让位给用户任务,已请求取消")
         thread = threading.Thread(
             target=self._run,
             args=(task_id, payload, cancellation),
@@ -659,6 +686,12 @@ class TaskManager:
                 # 会让任务永远停在 RUNNING,比"记错一个名字"严重得多。
                 error = user_safe_text(f"{type(exc).__name__}: {exc}")
                 self._append_task_log(task_id, f"任务失败: {error}")
+                _LOGGER.error(
+                    "任务失败 id=%s game=%s error=%s",
+                    task_id,
+                    game,
+                    " ".join(error.split())[:500],
+                )
                 self._replace(
                     task_id,
                     state=TaskState.FAILED,
@@ -768,6 +801,8 @@ class TaskManager:
         with self._lock:
             record = dataclasses.replace(self._records[task_id], **changes)
             self._records[task_id] = record
+            if record.state not in ACTIVE_STATES:
+                self._background.pop(task_id, None)
         if self._on_record is not None:
             with contextlib.suppress(Exception):
                 self._on_record(record.to_wire())

@@ -130,7 +130,7 @@ def check_bundle(raw: bytes) -> tuple[bool, str]:
 
 
 def fetch_bundle(cdn: str, bundle: str, cache_dir, opener=None, sleep=time.sleep, attempts=3,
-                 expected_sha256=None, catalog_version="") -> bytes:
+                 expected_sha256=None, catalog_version="", accept_republished=False) -> bytes:
     """取包:优先用本地缓存(命中也要校验),否则从 CDN 下载(失败退避重试)。
 
     流程:① 缓存存在且非空 → :func:`check_bundle`(结构)+ 预期哈希比对;通过且
@@ -157,6 +157,11 @@ def fetch_bundle(cdn: str, bundle: str, cache_dir, opener=None, sleep=time.sleep
             缓存按它盖戳:一致 → 零网络;不一致(官方更新过清单)→ HEAD 验鲜
             一次并重新盖戳。空串 → 纯缓存模式(不验鲜,兼容无清单上下文的
             调用)。HEAD 失败(离线/被拒)回退缓存,不让验鲜拖垮采集。
+        accept_republished: 允许把「稳定且结构完整」的同名重发内容当成官方新
+            版本。默认 ``False``,哈希不符仍直接失败;只有确认 CDN 会在同名
+            bundle 下替换内容的调用方(例如 DOTABYSS 官方取源)才打开。打开时
+            同一 URL 必须连续两次取到完全相同的字节才会接受,实测哈希随后由
+            采集回写清单。
 
     Returns:
         bytes: 通过校验的包原始字节。
@@ -186,6 +191,7 @@ def fetch_bundle(cdn: str, bundle: str, cache_dir, opener=None, sleep=time.sleep
     opener = opener or no_proxy_opener()
     tls13_tried = False
     failure = ""
+    first_mismatch: str | None = None
     for attempt in range(1, attempts + 1):
         try:
             with opener.open(urllib.request.Request(url), timeout=DEFAULT_TIMEOUT) as resp:
@@ -220,10 +226,26 @@ def fetch_bundle(cdn: str, bundle: str, cache_dir, opener=None, sleep=time.sleep
                 # 字节不完整的包:同一 URL 再取大概率还是坏包,直接失败(不写缓存)。
                 raise RuntimeError(f"bundle {url} 校验失败:{why}")
             if not republished and not _hash_matches(raw, expected_sha256):
-                # 哈希不符同理:重取大概率仍不符,立即失败,且坏字节不进缓存。
-                # (验鲜确认官方重发时跳过:清单里的旧实测哈希描述的是旧内容,
-                # 新字节以结构校验为准,实测值随后由采集回写清单。)
-                raise RuntimeError(f"bundle {url} SHA-256 不符:期望 {expected_sha256},实际 {hashlib.sha256(raw).hexdigest()}")
+                actual = hashlib.sha256(raw).hexdigest()
+                if not accept_republished:
+                    # 哈希不符同理:重取大概率仍不符,立即失败,且坏字节不进缓存。
+                    # (验鲜确认官方重发时跳过:清单里的旧实测哈希描述的是旧内容,
+                    # 新字节以结构校验为准,实测值随后由采集回写清单。)
+                    raise RuntimeError(f"bundle {url} SHA-256 不符:期望 {expected_sha256},实际 {actual}")
+                # 官方会在同名 bundle 下重发内容,而清单里的实测摘要来自旧版本。
+                # 单次响应不足以区分「重发」与「损坏」:同 URL 再取一次,两次字节
+                # 完全一致且结构校验通过才接受,实测值随后由采集回写清单。
+                if first_mismatch is None:
+                    first_mismatch = actual
+                    failure = f"哈希不符({actual[:12]}),同 URL 再取一次确认是否官方重发"
+                    if attempt < attempts:
+                        sleep(_backoff_seconds(attempt))
+                        continue
+                    raise RuntimeError(f"bundle {url} SHA-256 不符:期望 {expected_sha256},实际 {actual}")
+                if actual != first_mismatch:
+                    raise RuntimeError(
+                        f"bundle {url} SHA-256 不稳定:两次为 {first_mismatch} / {actual}"
+                    )
             pathlib.Path(_extended_path(path.parent)).mkdir(parents=True, exist_ok=True)
             pathlib.Path(_extended_path(path)).write_bytes(raw)
             headers = getattr(resp, "headers", None)

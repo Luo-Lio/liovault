@@ -273,7 +273,17 @@ test('remotePluginAction:暂停发布时禁用安装与更新', () => {
   }), {
     disabled: true,
     label: '暂停发布',
-    reason: '该插件当前暂停发布。',
+    reason: '该插件当前暂不可安装。',
+  })
+  assert.deepEqual(remotePluginAction(PLUGIN, {
+    ...REMOTE_PLUGIN,
+    status: 'paused',
+    statusText: '待发布',
+    statusNote: '正式发布前不可下载安装。',
+  }), {
+    disabled: true,
+    label: '待发布',
+    reason: '正式发布前不可下载安装。',
   })
 })
 
@@ -411,19 +421,24 @@ test('在线仓库状态:缺省、暂停说明与非法字段', () => {
   const parsedLegacy = parsePluginList({ repository: { ...REPOSITORY, plugins: [legacy] } })
   assert.equal(parsedLegacy.repository.plugins[0].status, 'released')
   assert.equal('statusNote' in parsedLegacy.repository.plugins[0], false)
+  assert.equal('statusText' in parsedLegacy.repository.plugins[0], false)
 
   const paused = {
     ...REMOTE_PLUGIN,
     status: 'paused',
     statusNote: '等待验收',
+    statusText: '暂不可下载',
   }
   const parsedPaused = parsePluginList({ repository: { ...REPOSITORY, plugins: [paused] } })
   assert.equal(parsedPaused.repository.plugins[0].status, 'paused')
   assert.equal(parsedPaused.repository.plugins[0].statusNote, '等待验收')
+  assert.equal(parsedPaused.repository.plugins[0].statusText, '暂不可下载')
   for (const invalid of [
     { ...REMOTE_PLUGIN, status: 'pending' },
     { ...REMOTE_PLUGIN, statusNote: '' },
     { ...REMOTE_PLUGIN, statusNote: null },
+    { ...REMOTE_PLUGIN, statusText: '' },
+    { ...REMOTE_PLUGIN, statusText: 4 },
   ]) {
     assert.equal(
       parsePluginList({ repository: { ...REPOSITORY, plugins: [invalid] } }).repository,
@@ -1217,4 +1232,49 @@ test('createPluginSettings:在线暂停条目展示原因并保留移除操作',
   assert.equal(remoteButton.textContent, '暂停发布')
   assert.equal(remoteButton.disabled, true)
   assert.equal(ids.settingsPluginList.querySelectorAll('button[data-plugin-remove]').length, 1)
+})
+
+test('createPluginSettings:暂停条目使用自定义状态标签与原因', async () => {
+  const ids = {
+    settingsPluginList: new FakeElement('ul'),
+    settingsPluginRepo: new FakeElement('div'),
+    settingsPluginListState: new FakeElement('p'),
+    settingsPluginNote: new FakeElement('p'),
+    settingsPluginErrors: new FakeElement('ul'),
+    settingsPluginRefresh: new FakeElement('button'),
+    settingsPluginRefreshLabel: new FakeElement('span'),
+    settingsPluginInstall: new FakeElement('button'),
+  }
+  const reason = '正式发布前不可下载安装。'
+  const controller = createPluginSettings({
+    documentImpl: new FakeDocument(ids),
+    fetchImpl: async () => jsonResponse(200, {
+      local: true,
+      plugins: [],
+      repository: {
+        ...REPOSITORY,
+        plugins: [{
+          ...REMOTE_PLUGIN,
+          id: 'aoharu',
+          name: '青春女友',
+          status: 'paused',
+          statusText: '待发布',
+          statusNote: reason,
+        }],
+      },
+    }),
+  })
+
+  await controller.refresh()
+
+  const row = ids.settingsPluginList.children[0]
+  const title = row.children[0].children[0].children[0]
+  assert.equal(title.children[1].textContent, '待发布')
+  assert.ok(title.children[1].classList.contains('tag-warning'))
+  assert.ok(row.children[1].textContent.startsWith('待发布：'))
+  assert.ok(row.children[1].textContent.includes(reason))
+  assert.equal(row.children[1].attributes['data-state'], 'paused')
+  const remoteButton = ids.settingsPluginList.querySelectorAll('button[data-plugin-remote]')[0]
+  assert.equal(remoteButton.textContent, '待发布')
+  assert.equal(remoteButton.disabled, true)
 })

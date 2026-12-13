@@ -228,6 +228,15 @@ def test_audit_accepts_ci_workflow_path():
     assert audit_snapshot([path], {path: "name: CI\n"}, [path]) == []
 
 
+def test_audit_accepts_release_script_workspace_path():
+    """发布脚本 maintenance/release/ 是已登记的开发工具路径,仍扫描敏感内容。"""
+    path = "maintenance/release/publish.ps1"
+    assert audit_snapshot([path], {path: "Write-Host ok\n"}, [path]) == []
+    secret = "api" + "_key = 'abcdefghijklmno'"
+    findings = audit_snapshot([path], {path: secret + "\n"}, [path])
+    assert [finding.reason for finding in findings] == ["sensitive-content"]
+
+
 def test_audit_still_scans_issue_bot_paths_for_sensitive_content_and_links():
     """Issue Bot 根目录例外仍执行敏感内容与本地链接检查。"""
     path = "maintenance/issue_bot/README.md"
@@ -245,7 +254,7 @@ def test_audit_still_scans_issue_bot_paths_for_sensitive_content_and_links():
 
 
 def test_audit_does_not_allow_unlisted_workspace_roots_or_maintenance_siblings():
-    """只放行 Issue Bot 根目录,相邻维护目录和其它工作区路径仍拒绝。"""
+    """只放行已登记的维护工具目录(Issue Bot 与发布脚本),相邻维护目录和其它工作区路径仍拒绝。"""
     paths = [
         "maintenance/other_tool/run.py",
         "maintenance-extra/issue_bot/run.py",

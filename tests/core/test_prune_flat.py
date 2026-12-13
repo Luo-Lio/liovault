@@ -56,6 +56,33 @@ def test_gc_retains_active_and_previous_index_assets(tmp_path):
     assert other.read_bytes() == b"other game"
 
 
+def test_gc_keeps_extra_asset_references(tmp_path):
+    """额外引用用于保护索引外的 overlay 资产。"""
+    _publish(tmp_path, "g0001", [("active.png", b"active")])
+    overlay_asset = tmp_path / "tskx" / "assets" / "other" / "overlay.bin"
+    overlay_asset.parent.mkdir(parents=True)
+    overlay_asset.write_bytes(b"overlay payload")
+
+    without_extra = plan_gc(tmp_path, "tskx", keep_index=0)
+    assert any(path.endswith("other/overlay.bin") for path in without_extra.assets)
+
+    protected = plan_gc(
+        tmp_path, "tskx", keep_index=0, extra_assets=["assets/other/overlay.bin"]
+    )
+    assert not any(path.endswith("other/overlay.bin") for path in protected.assets)
+    assert overlay_asset.is_file()
+
+
+def test_gc_rejects_unsafe_or_scalar_extra_asset_references(tmp_path):
+    """额外引用拒绝越界路径与单个字符串，避免误保护或越界。"""
+    _publish(tmp_path, "g0001", [("active.png", b"active")])
+
+    with pytest.raises(GcError, match="不安全"):
+        plan_gc(tmp_path, "tskx", keep_index=0, extra_assets=["../manifest.json"])
+    with pytest.raises(GcError, match="路径集合"):
+        plan_gc(tmp_path, "tskx", keep_index=0, extra_assets="assets/other/a.bin")
+
+
 def test_gc_keep_zero_removes_all_but_active_index_and_assets(tmp_path):
     """keep_index=0 只保留清单当前索引。"""
     _publish(tmp_path, "g0001", [("old.png", b"old")])

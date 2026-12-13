@@ -13,6 +13,9 @@
 
 私钥默认使用 ``local/keys/liovault-build-signing-ed25519.pem``，与程序更新
 签名共用。开发调试可用 ``--no-sign``，但安装端默认拒绝无签名包。
+
+正式发布构建加 ``--require-seed``，包内缺 ``<id>/seed/seed.json`` 目录快照时
+直接失败，避免打出新装用户看不到总览的包。
 """
 
 from __future__ import annotations
@@ -284,6 +287,7 @@ def build_package(
     viewer_root: Path | None = None,
     assets_root: Path | None = None,
     private_key=None,
+    require_seed: bool = False,
 ) -> Path:
     """构建一个插件 zip。
 
@@ -297,12 +301,14 @@ def build_package(
         assets_root: 品牌素材目录；``None`` 时从游戏页目录的相邻位置
             自动发现。
         private_key: Ed25519 私钥；``None`` 时只打包不签名（开发用）。
+        require_seed: 是否要求包内带 ``<id>/seed/seed.json`` 目录快照；
+            ``True`` 时缺失即失败，正式发布构建使用。
 
     Returns:
         Path: 写好的 zip 路径。
 
     Raises:
-        BuildPluginError: 清单非法、路径缺失或写盘失败。
+        BuildPluginError: 清单非法、路径缺失、缺目录快照或写盘失败。
     """
     manifest_doc, entries = collect_plugin_entries(
         Path(publish_root),
@@ -311,6 +317,13 @@ def build_package(
         viewer_root=viewer_root,
         assets_root=assets_root,
     )
+    if require_seed:
+        seed_entry = f"{plugin_id}/seed/seed.json"
+        if not any(name == seed_entry for name, _ in entries):
+            raise BuildPluginError(
+                f"插件包缺少目录快照 {seed_entry}；请先在插件仓生成 "
+                "seed/seed.json 再构建（正式发布必须带目录快照）"
+            )
     manifest = parse_manifest(
         manifest_doc,
         label=f"{plugin_id}/{PLUGIN_META_NAME}",
@@ -380,6 +393,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--key", type=Path, default=DEFAULT_KEY, help="Ed25519 私钥 PEM")
     parser.add_argument("--no-sign", action="store_true", help="只打包，不签名（开发用）")
+    parser.add_argument(
+        "--require-seed",
+        action="store_true",
+        help="要求包内带 <id>/seed/seed.json 目录快照（正式发布用）",
+    )
     return parser
 
 
@@ -397,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
             viewer_root=args.viewer,
             assets_root=args.assets,
             private_key=private_key,
+            require_seed=args.require_seed,
         )
     except BuildPluginError as exc:
         print(f"构建插件失败: {exc}", file=sys.stderr)

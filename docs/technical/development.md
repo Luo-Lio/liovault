@@ -64,7 +64,7 @@ python -m collector.cli serve --storage <存储根> --port 10721 --no-browser --
 
 ## 冻结包构建
 
-`tools/build_smoke.py` 用 PyInstaller 构建单文件 `dsv.exe`（需先安装 `pyinstaller`，它不在 `requirements-dev.txt` 里），产物写到工作区根的 `dist/smoke/`：
+`tools/build_smoke.py` 用 PyInstaller 构建文件夹形态的 `dsv` 程序（需先安装 `pyinstaller`，它不在 `requirements-dev.txt` 里），产物写到工作区根的 `dist/smoke/dsv/`：文件夹根是 `dsv.exe`，运行时与原生库都在同级的 `_internal/` 里，不再每次启动解压到 Temp：
 
 ```text
 python -B tools/build_smoke.py
@@ -74,11 +74,13 @@ python -B tools/build_smoke.py --require-vendor   # 发布构建，缺 vendor/ �
 
 `--icon` 指定 exe 图标，缺省读 `viewer/app/assets/brand/liovault.ico`；相对路径按 `LioVault/` 解析，文件不存在时构建前直接报错。图标随 `viewer/` 一起打进包，托盘运行时按资源根下的同名路径加载，加载失败时回退到程序化位图。托盘菜单只有「打开主页」与「退出」两项。
 
-构建命令以 `--windowed` 生成 GUI 子系统 exe：双击启动不创建命令行窗口；从 cmd/PowerShell 启动时，`collector.cli._attach_parent_console()` 附加父控制台，命令行子命令照常输出，资源管理器双击则保持静默。GUI 子系统下 cmd 与 PowerShell 不等待进程结束，需要按顺序执行或读取退出码时用 `start /wait` 或 `Start-Process -Wait`。exe 同目录放 `portable.txt` 时进入便携模式，`LOCALAPPDATA` 指到同目录 `user-data/`，存储根设为 exe 所在目录：库在 `<exe>/library-root`，`data/`、`plugins/` 与 `updates/` 直接在 exe 目录下。`DSV_DATA_ROOT` 也指向 exe 所在目录，测试包和随身目录用它隔离本机设置与资源。
+构建命令以 `--windowed` 生成 GUI 子系统 exe：双击启动不创建命令行窗口；从 cmd/PowerShell 启动时，`collector.cli._attach_parent_console()` 附加父控制台，命令行子命令照常输出，资源管理器双击则保持静默。GUI 子系统下 cmd 与 PowerShell 不等待进程结束，需要按顺序执行或读取退出码时用 `start /wait` 或 `Start-Process -Wait`。exe 同目录（文件夹形态下即程序文件夹内）放 `portable.txt` 时进入便携模式，`LOCALAPPDATA` 指到同目录 `user-data/`，存储根设为 exe 所在目录：库在 `<exe>/library-root`，`data/`、`plugins/` 与 `updates/` 直接在 exe 目录下。`DSV_DATA_ROOT` 也指向 exe 所在目录，测试包和随身目录用它隔离本机设置与资源。
 
 `vendor/` 从仓库根打进包内 `vendor/`，含 Spine 与 Live2D 运行时；目录缺失时构建继续但打印警告，发布构建加 `--require-vendor` 后改为直接失败。源码包由 `tools/build_update.py` 打包时也会带上同级的 `vendor/`，同样支持 `--require-vendor`。
 
 插件代码不在发布树里，PyInstaller 的静态分析看不到插件的第三方依赖。DOTABYSS 用到的 `msgpack` 由构建命令里的 `--collect-all msgpack` 打进冻结包，剧情音频解码用的 `cricodecs` 同样以 `--collect-all cricodecs` 打进包内；冻结程序不能在运行时安装 Python 包，插件新增第三方依赖时也要在这里补 `--collect-all`，否则会以 `ModuleNotFoundError` 或「缺少 cricodecs 解码器」失败。
+
+UnityPy 导出纹理与音频采样时都会导入 `UnityPy.export` 包，而该包在初始化时顶层导入 `AudioClipConverter`，后者又在顶层导入 `fmod_toolkit`，并在导入时用 `ctypes.CDLL` 加载 `fmod.dll`。`fmod_toolkit` 与 `pyfmodex` 因此都以 `--collect-all` 显式打进冻结包：前者带 DLL 文件，后者在 `fmod_toolkit.importer` 里是函数内的动态导入，只靠静态分析在部分构建环境下会漏收，漏收与 DLL 在用户机器上加载失败的表现相同，都是导纹理时抛 `PyInstallerImportError` 把整包图标拖垮。运行时再由 `collector.unity.ensure_unity_export_importable()` 兜底：真实导入失败时装一个只在解码时报错的占位 `fmod_toolkit`，纹理与 Ogg、WAV 音频的导出不再依赖 FMOD 加载成功，只有真正需要 FMOD 解码 FSB、PCM 的音频条目会按单条失败上报。文件夹形态本身也降低误杀概率：单文件形态每次把 DLL 解压到 Temp 的 `_MEI` 目录再加载，是杀毒启发式拦截最常见的形态；程序更新时冻结资产改为程序文件夹的 zip（`tools/build_update.py` 的 `--exe` 传文件夹），客户端解压后整目录替换，上一版目录保留在同级备份目录以便回滚，更新助手 exe 连同 `_internal` 一并复制到数据目录后独立运行。单文件客户端收到 zip 资产会直接拒绝并提示手动安装文件夹版，这是刻意的安全行为：便携模式下库与数据就在 exe 同目录，整目录迁移必须由用户把数据目录一起搬过去，不能在程序更新里静默完成。
 
 ## 第三方运行时准备
 

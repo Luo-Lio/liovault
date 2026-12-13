@@ -198,6 +198,45 @@ def test_stage_derived_batches_transaction_marker_until_commit(tmp_path):
     assert not writer.derived_staging.exists()
 
 
+def test_recovery_replays_post_commit_derived_removals(tmp_path):
+    """manifest 已提交而派生文件尚未清理时，writer 重建会幂等完成删除。"""
+    first = GenerationWriter(tmp_path, "tskx", "g0001")
+    file = first.add_file("bg", "texture", "asset.png", b"asset")
+    first.stage_derived("derived/catalog.json", b"old catalog")
+    first.stage_derived("derived/stories/removed.json", b"old story")
+    old_index = first.write_index(schema.SourceRef("v1", "h"), [_entry(file)])
+    assert first.verify_staging().ok
+    first.commit(old_index)
+    first.materialize_derived()
+
+    writer = GenerationWriter(tmp_path, "tskx", "g0002")
+    index = writer.write_index(old_index.source, old_index.entries)
+    writer.stage_derived("derived/catalog.json", b"new catalog")
+    writer.remove_derived(["derived/stories/removed.json"])
+    assert writer.verify_staging().ok
+    writer.commit(index)
+
+    staged_catalog = writer.derived_staging / "derived" / "catalog.json"
+    live_catalog = writer.game_root / "derived" / "catalog.json"
+    os.replace(staged_catalog, live_catalog)
+
+    recovered = GenerationWriter(tmp_path, "tskx", "g0002")
+
+    assert not recovered.derived_staging.exists()
+    assert live_catalog.read_bytes() == b"new catalog"
+    assert not (recovered.game_root / "derived" / "stories" / "removed.json").exists()
+
+
+@pytest.mark.parametrize("relative", ["assets/file.bin", "index/g0001.json", "../outside"])
+def test_remove_derived_rejects_paths_outside_managed_directories(tmp_path, relative):
+    writer = GenerationWriter(tmp_path, "tskx", "g0001")
+
+    with pytest.raises(RuntimeError, match="派生删除路径"):
+        writer.remove_derived([relative])
+
+    writer.abort()
+
+
 def test_verify_staging_checks_references_without_reading_asset_bytes(tmp_path, monkeypatch):
     writer = GenerationWriter(tmp_path, "tskx", "g0001")
     file = writer.add_file("bg", "texture", "asset.png", b"asset")

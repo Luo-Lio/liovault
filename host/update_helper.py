@@ -273,7 +273,12 @@ def _validate_update_paths(
         if _is_within(staged, target) or _is_within(backup, target):
             raise ValueError("源码暂存与备份路径不能位于当前安装目录内")
     elif target.is_dir() or staged.is_dir():
-        raise ValueError("冻结程序更新的目标与暂存路径必须是文件")
+        # onedir 冻结安装:目标与暂存都是程序文件夹,整目录替换;
+        # 单文件安装仍是文件对文件,混搭一律拒绝。
+        if not (target.is_dir() and staged.is_dir()):
+            raise ValueError("冻结程序更新的目标与暂存路径必须同为文件或同为目录")
+        if _is_within(staged, target) or _is_within(backup, target):
+            raise ValueError("暂存与备份路径不能位于当前安装目录内")
 
 
 def _replace_transaction(target: Path, staged: Path, backup: Path) -> str | None:
@@ -368,7 +373,11 @@ def apply_update(
             requested_cwd = _absolute_path(cwd)
         _validate_update_paths(mode_text, kind_text, target_path, staged_path, backup_path)
 
-        install_root = target_path if kind_text == "source" else target_path.parent
+        install_root = (
+            target_path
+            if kind_text == "source" or target_path.is_dir()
+            else target_path.parent
+        )
         safe_cwd = _safe_directory(install_root)
         try:
             if _is_within(_absolute_path(Path.cwd()), install_root):

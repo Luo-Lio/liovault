@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from collector.pipeline import Cancelled, ProgressEvent
+from collector.pipeline.overlay import _retarget_view_overlay
 from core.library import schema, view_index
 from core.library.import_profile import (
     ImportProfile,
@@ -563,6 +564,12 @@ def _run_import_locked(
                 raise PackageError("导入索引校验失败: " + "; ".join(report.failures[:8]))
             writer.commit(index, report=report)
             writer.materialize_derived()
+            # 增量观看清单记的是旧代际号。导入同样发布新代际,不跟过去的话
+            # 观看层会整份丢弃它,按需下载的 BGM、语音就会「有概率」消失。
+            if local_index is not None:
+                _retarget_view_overlay(
+                    library_root, game, local_index.generation, generation
+                )
             message = "资源包导入发布完成"
             if warnings:
                 message += f"；缺少 {len(warnings)} 个可选派生文件: "

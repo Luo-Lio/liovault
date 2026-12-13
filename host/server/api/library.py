@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from host.library_location import LibraryLocationError
+from host.repair import RepairError
 from host.server._common import _ApiError
 from host.server.api.context import ApiContext, ApiResult
 
@@ -37,6 +38,16 @@ def migrate(ctx: ApiContext) -> ApiResult:
         raise _ApiError(exc.status, str(exc)) from None
 
 
+def storage_migrate(ctx: ApiContext) -> ApiResult:
+    """登记一次存储根迁移任务。"""
+    service = _service(ctx)
+    payload = ctx.read_json()
+    try:
+        return ApiResult(202, service.start_storage_migrate(payload.get("target")))
+    except LibraryLocationError as exc:
+        raise _ApiError(exc.status, str(exc)) from None
+
+
 def adopt(ctx: ApiContext) -> ApiResult:
     """登记一次库接管任务。"""
     service = _service(ctx)
@@ -56,6 +67,51 @@ def open_location(ctx: ApiContext) -> ApiResult:
     except LibraryLocationError as exc:
         raise _ApiError(exc.status, str(exc)) from None
     return ApiResult(200, {"ok": True})
+
+
+def repair_service(ctx: ApiContext):
+    """取得安全修复服务；先拒绝非本机请求，再检查服务是否装配。"""
+    if not ctx.client_is_local():
+        raise _ApiError(403, "安全修复只允许在本机操作")
+    service = ctx.host.repair
+    if service is None:
+        raise _ApiError(503, "本实例未装配安全修复服务")
+    return service
+
+
+def repair_status(ctx: ApiContext) -> ApiResult:
+    """返回安全修复诊断结果。"""
+    try:
+        return ApiResult(200, repair_service(ctx).status())
+    except RepairError as exc:
+        raise _ApiError(exc.status, str(exc)) from None
+
+
+def repair_run(ctx: ApiContext) -> ApiResult:
+    """执行已确认的安全修复，并保留失败时已完成的动作。"""
+    service = repair_service(ctx)
+    payload = ctx.read_json()
+    try:
+        return ApiResult(200, service.run(payload.get("confirm")))
+    except RepairError as exc:
+        return ApiResult(exc.status, exc.to_document())
+
+
+def handle_repair(ctx: ApiContext) -> ApiResult:
+    """分派 ``/api/repair/status`` 与 ``/api/repair/run``。"""
+    segments = ctx.segments
+    if len(segments) != 3 or segments[:2] != ("api", "repair"):
+        raise _ApiError(404, "未找到该路径")
+    action = segments[2]
+    if action == "status":
+        if ctx.method not in ("GET", "HEAD"):
+            raise _ApiError(405, "只接受 GET/HEAD", {"Allow": "GET, HEAD"})
+        return repair_status(ctx)
+    if action == "run":
+        if ctx.method != "POST":
+            raise _ApiError(405, "只接受 POST", {"Allow": "POST"})
+        return repair_run(ctx)
+    raise _ApiError(404, "未找到该路径")
 
 
 def handle(ctx: ApiContext) -> ApiResult:
@@ -79,6 +135,10 @@ def handle(ctx: ApiContext) -> ApiResult:
         if method != "POST":
             raise _ApiError(405, "只接受 POST", {"Allow": "POST"})
         return migrate(ctx)
+    if action == "storage-migrate" and len(segments) == 3:
+        if method != "POST":
+            raise _ApiError(405, "只接受 POST", {"Allow": "POST"})
+        return storage_migrate(ctx)
     if action == "adopt" and len(segments) == 3:
         if method != "POST":
             raise _ApiError(405, "只接受 POST", {"Allow": "POST"})

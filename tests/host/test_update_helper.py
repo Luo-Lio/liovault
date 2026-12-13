@@ -64,6 +64,56 @@ def test_install_frozen_replaces_executable_and_keeps_previous_bytes(tmp_path):
     assert backup.read_bytes() == b"old executable"
 
 
+def test_install_frozen_onedir_replaces_directory(tmp_path):
+    """文件夹形态安装整目录替换并保留旧目录。"""
+    target = tmp_path / "app"
+    staged = tmp_path / "staged"
+    backup = tmp_path / "backup"
+    target.mkdir()
+    staged.mkdir()
+    (target / "dsv.exe").write_bytes(b"old executable")
+    (staged / "dsv.exe").write_bytes(b"new executable")
+    (staged / "_internal").mkdir()
+    (staged / "_internal" / "base_library.zip").write_bytes(b"new runtime")
+
+    result = apply_update(
+        mode="install",
+        kind="frozen",
+        target=str(target),
+        staged=str(staged),
+        backup=str(backup),
+        version="2.0",
+        result_path=str(tmp_path / "result.json"),
+    )
+
+    assert result["ok"] is True
+    assert (target / "dsv.exe").read_bytes() == b"new executable"
+    assert (backup / "dsv.exe").read_bytes() == b"old executable"
+
+
+def test_install_frozen_rejects_mixed_file_and_directory(tmp_path):
+    """单文件目标配目录暂存一律拒绝,不动原文件。"""
+    target = tmp_path / "dsv.exe"
+    staged = tmp_path / "staged"
+    backup = tmp_path / "backup"
+    target.write_bytes(b"old executable")
+    staged.mkdir()
+
+    result = apply_update(
+        mode="install",
+        kind="frozen",
+        target=str(target),
+        staged=str(staged),
+        backup=str(backup),
+        version="2.0",
+        result_path=str(tmp_path / "result.json"),
+    )
+
+    assert result["ok"] is False
+    assert "同为文件或同为目录" in result["message"]
+    assert target.read_bytes() == b"old executable"
+
+
 def test_install_second_move_failure_restores_old_target(tmp_path, monkeypatch):
     """新目录无法切换时恢复旧源码目录。"""
     target = tmp_path / "app"

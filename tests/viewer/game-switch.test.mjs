@@ -18,8 +18,8 @@ test('switchItems:按注册顺序读取 catalog 并排除当前游戏与错误�
   const before = structuredClone(registry)
 
   assert.deepEqual(switchItems(registry, 'current'), [
-    { id: 'first', title: '目录名称', tagline: '目录说明', icon: 'app/assets/games/first/cover.webp', href: '/library/first' },
-    { id: 'last', title: '最后一个', tagline: '', icon: 'app/assets/games/last/icon.png', href: '/last' },
+    { id: 'first', title: '目录名称', tagline: '目录说明', icon: '/app/assets/games/first/cover.webp', href: '/library/first' },
+    { id: 'last', title: '最后一个', tagline: '', icon: '/app/assets/games/last/icon.png', href: '/last' },
   ])
   assert.deepEqual(registry, before)
 })
@@ -29,8 +29,8 @@ test('switchItems:缺少或非法 catalog 字段时使用游戏名称与本地�
     { id: 'new-game', name: '新游戏' },
     { id: 'partial', name: '部分配置', catalog: { title: '', tagline: ' 说明 ', icon: 'https://example.invalid/icon.png', href: '//example.invalid' } },
   ], installed: { 'new-game': {}, partial: {} } }, 'other'), [
-    { id: 'new-game', title: '新游戏', tagline: '', icon: 'app/assets/games/new-game/icon.png', href: '/new-game' },
-    { id: 'partial', title: '部分配置', tagline: '说明', icon: 'app/assets/games/partial/icon.png', href: '/partial' },
+    { id: 'new-game', title: '新游戏', tagline: '', icon: '/app/assets/games/new-game/icon.png', href: '/new-game' },
+    { id: 'partial', title: '部分配置', tagline: '说明', icon: '/app/assets/games/partial/icon.png', href: '/partial' },
   ])
 })
 
@@ -45,7 +45,7 @@ test('switchItems:只返回已安装游戏，当前游戏即使已安装也跳�
   }
 
   assert.deepEqual(switchItems(registry, 'current'), [
-    { id: 'installed', title: '已安装标题', tagline: '', icon: 'app/assets/games/installed/icon.png', href: '/installed' },
+    { id: 'installed', title: '已安装标题', tagline: '', icon: '/app/assets/games/installed/icon.png', href: '/installed' },
   ])
   assert.deepEqual(switchItems({ games: registry.games }, 'current'), [])
   assert.deepEqual(switchItems({ ...registry, installed: [] }, 'current'), [])
@@ -132,7 +132,7 @@ test('mountGameSwitch:读取校验后的注册表，保留 hidden 并使用页�
   assert.equal(nodes[0].getAttribute('role'), 'menuitem')
   assert.equal(nodes[0].getAttribute('href'), '/next')
   assert.equal(nodes[0].children[0].className, 'pa-game-icon')
-  assert.equal(nodes[0].children[0].getAttribute('src'), 'app/assets/games/next/icon.ico')
+  assert.equal(nodes[0].children[0].getAttribute('src'), '/app/assets/games/next/icon.ico')
   assert.equal(nodes[0].children[1].className, 'pa-game-copy')
   assert.equal(nodes[0].children[1].children[0].textContent, '<像素深渊>')
   assert.equal(nodes[0].children[1].children[1].textContent, '剧情放映厅')

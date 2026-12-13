@@ -67,12 +67,32 @@ def source_library(tmp_path: Path) -> Path:
     return root
 
 
+def _make_storage_tree(tmp_path: Path) -> tuple[Path, Path]:
+    """创建四个迁移根各含小文件的存储目录。"""
+    storage = tmp_path / "old-storage"
+    library = storage / "library-root"
+    _write_library_mark(library)
+    (library / "story").mkdir()
+    (library / "story" / "entry.json").write_text("story", encoding="utf-8")
+    for name, relative, contents in (
+        ("data", "cache/item.bin", b"data"),
+        ("plugins", "demo/plugin.py", b"plugin"),
+        ("updates", "app/update.zip", b"update"),
+    ):
+        path = storage / name / relative
+        path.parent.mkdir(parents=True)
+        path.write_bytes(contents)
+    return storage, library
+
+
 def _make_service(
     root: Path,
     switched: list[Path] | None = None,
     *,
     size_ttl: float = 0.0,
     tasks_provider=None,
+    storage_root: Path | None = None,
+    save_storage_migration=None,
 ):
     """构造服务与可读的当前根容器(``switch_root`` 记录并更新容器)。"""
     switched = switched if switched is not None else []
@@ -85,6 +105,10 @@ def _make_service(
     service = LibraryLocationService(
         current_root=lambda: holder["root"],
         switch_root=switch,
+        current_storage_root=(
+            (lambda: Path(storage_root)) if storage_root is not None else None
+        ),
+        save_storage_migration=save_storage_migration,
         tasks_provider=tasks_provider,
         size_ttl=size_ttl,
     )
@@ -130,6 +154,48 @@ def test_location_handles_missing_root(tmp_path: Path):
     assert doc["libraryId"] is None
     assert doc["writable"] is False
     assert doc["freeBytes"] > 0
+
+
+def test_storage_bytes_counts_only_migrated_roots(tmp_path: Path):
+    """存储占用覆盖四个迁移目录,忽略存储根中的其它内容。"""
+    storage = tmp_path / "storage"
+    library = storage / "library-root"
+    _write_library_mark(library)
+    (storage / "data").mkdir()
+    (storage / "data" / "cache.bin").write_bytes(b"d" * 17)
+    (storage / "plugins").mkdir()
+    (storage / "plugins" / "plugin.bin").write_bytes(b"p" * 23)
+    (storage / "updates").mkdir()
+    (storage / "updates" / "update.bin").write_bytes(b"u" * 29)
+    (storage / "unmanaged.bin").write_bytes(b"x" * 100)
+
+    service, _holder, _switched = _make_service(
+        library, storage_root=storage
+    )
+    doc = service.location()
+    expected = sum(
+        path.stat().st_size
+        for root in (library, storage / "data", storage / "plugins", storage / "updates")
+        for path in root.rglob("*")
+        if path.is_file()
+    )
+    assert doc["storageRoot"] == str(storage)
+    assert doc["storageBytes"] == expected
+
+
+def test_storage_bytes_excludes_library_outside_storage_root(tmp_path: Path):
+    """外置库不计入存储根容量,库目录本身仍由 libraryBytes 统计。"""
+    storage = tmp_path / "storage"
+    external_library = tmp_path / "external-library"
+    _write_library_mark(external_library)
+    (storage / "data").mkdir(parents=True)
+    (storage / "data" / "cache.bin").write_bytes(b"d" * 17)
+    service, _holder, _switched = _make_service(
+        external_library, storage_root=storage
+    )
+    doc = service.location()
+    assert doc["libraryBytes"] > doc["storageBytes"]
+    assert doc["storageBytes"] == 17
 
 
 # --- 迁移 ---------------------------------------------------------------------
@@ -228,6 +294,260 @@ def test_migrate_copy_failure_keeps_old_library(
     assert holder["root"] == source_library
     assert switched == []
     assert (source_library / "assets" / "probe.bin").read_bytes() == b"x" * 4096
+
+
+def test_storage_migrate_rejects_invalid_targets(tmp_path: Path):
+    """存储目标必须绝对、与源互不包含,且只允许相关空目录。"""
+    storage, library = _make_storage_tree(tmp_path)
+    settings = {"storage_root": str(storage), "library_root": str(library)}
+
+    def save_settings(new_storage: Path, new_library: Path | None) -> None:
+        settings["storage_root"] = str(new_storage)
+        if new_library is not None:
+            settings["library_root"] = str(new_library)
+
+    service, _holder, _switched = _make_service(
+        library,
+        storage_root=storage,
+        save_storage_migration=save_settings,
+    )
+    occupied = tmp_path / "occupied"
+    occupied.mkdir()
+    (occupied / "keep.txt").write_text("keep", encoding="utf-8")
+    child_conflict = tmp_path / "child-conflict"
+    (child_conflict / "data").mkdir(parents=True)
+    (child_conflict / "data" / "keep.txt").write_text("keep", encoding="utf-8")
+    cases = [
+        ("relative-target", "绝对路径"),
+        (str(storage), "互相包含"),
+        (str(storage.parent), "互相包含"),
+        (str(storage / "nested"), "互相包含"),
+        (str(occupied), "目标目录必须为空"),
+        (str(child_conflict), "目标子目录必须为空"),
+    ]
+    for target, fragment in cases:
+        with pytest.raises(LibraryLocationError) as info:
+            service.start_storage_migrate(target)
+        assert info.value.status == 400
+        assert fragment in str(info.value)
+    assert service.job()["state"] == "idle"
+    assert settings == {"storage_root": str(storage), "library_root": str(library)}
+
+
+def test_storage_migrate_copies_tree_updates_settings_and_requires_restart(
+    tmp_path: Path, monkeypatch
+):
+    """复制所有存储目录,保留旧树与运行根,成功后写设置并保持任务冻结。"""
+    storage, library = _make_storage_tree(tmp_path)
+    target = tmp_path / "new-storage"
+    settings = {"storage_root": str(storage), "library_root": str(library)}
+    original_files = {
+        path.relative_to(storage): path.read_bytes()
+        for path in storage.rglob("*")
+        if path.is_file()
+    }
+    tasks = TaskManager(lambda payload, on_progress, should_cancel: "g0001")
+
+    def save_settings(new_storage: Path, new_library: Path | None) -> None:
+        settings["storage_root"] = str(new_storage)
+        if new_library is not None:
+            settings["library_root"] = str(new_library)
+
+    service, holder, _switched = _make_service(
+        library,
+        tasks_provider=lambda: tasks,
+        storage_root=storage,
+        save_storage_migration=save_settings,
+    )
+    monkeypatch.setattr(
+        service, "_free_bytes_at", lambda _path: HEADROOM_BYTES + 1024
+    )
+
+    snapshot = service.start_storage_migrate(str(target))
+    assert snapshot["state"] == "running"
+    assert snapshot["kind"] == "storage-migrate"
+    assert snapshot["totalFiles"] == len(original_files)
+    wait_until(lambda: service.job()["state"] == "done")
+
+    job = service.job()
+    assert job["restartRequired"] is True
+    assert job["copiedFiles"] == job["totalFiles"] == len(original_files)
+    assert job["copiedBytes"] == job["totalBytes"]
+    assert settings == {
+        "storage_root": str(target),
+        "library_root": str(target / "library-root"),
+    }
+    assert holder["root"] == library
+    assert tasks.blocked_reason is not None
+    assert "重启" in tasks.blocked_reason
+    for relative, contents in original_files.items():
+        assert (storage / relative).read_bytes() == contents
+        assert (target / relative).read_bytes() == contents
+
+
+def test_storage_migrate_copy_failure_preserves_settings_and_unblocks(
+    tmp_path: Path, monkeypatch
+):
+    """复制异常时不改设置或运行根,后台任务失败并解冻队列。"""
+    from host import library_location
+
+    storage, library = _make_storage_tree(tmp_path)
+    target = tmp_path / "failed-storage"
+    settings = {"storage_root": str(storage), "library_root": str(library)}
+    original_settings = dict(settings)
+    tasks = TaskManager(lambda payload, on_progress, should_cancel: "g0001")
+
+    def save_settings(new_storage: Path, new_library: Path | None) -> None:
+        settings["storage_root"] = str(new_storage)
+        if new_library is not None:
+            settings["library_root"] = str(new_library)
+
+    def fail_copy(legacy, destination, progress=None):
+        raise OSError("copy failed midway")
+
+    service, holder, _switched = _make_service(
+        library,
+        tasks_provider=lambda: tasks,
+        storage_root=storage,
+        save_storage_migration=save_settings,
+    )
+    monkeypatch.setattr(
+        service, "_free_bytes_at", lambda _path: HEADROOM_BYTES + 1024
+    )
+    monkeypatch.setattr(library_location, "migrate_legacy", fail_copy)
+
+    service.start_storage_migrate(str(target))
+    wait_until(lambda: service.job()["state"] == "failed")
+    assert "copy failed midway" in service.job()["error"]
+    assert settings == original_settings
+    assert holder["root"] == library
+    assert tasks.blocked_reason is None
+    assert (library / "library.json").is_file()
+
+
+def test_storage_migrate_refuses_active_download_task(tmp_path: Path, monkeypatch):
+    """活动下载存在时返回 409,任务队列解冻且旧存储根不变。"""
+    storage, library = _make_storage_tree(tmp_path)
+    target = tmp_path / "busy-storage"
+    entered, release = threading.Event(), threading.Event()
+
+    def runner(payload, on_progress, should_cancel):
+        entered.set()
+        release.wait(10)
+        return "g0001"
+
+    tasks = TaskManager(runner)
+    service, holder, _switched = _make_service(
+        library,
+        tasks_provider=lambda: tasks,
+        storage_root=storage,
+        save_storage_migration=lambda new_storage, new_library: None,
+    )
+    monkeypatch.setattr(
+        service, "_free_bytes_at", lambda _path: HEADROOM_BYTES + 1024
+    )
+    task_id = tasks.start({"game": "tskx"})
+    try:
+        assert entered.wait(10)
+        with pytest.raises(LibraryLocationError) as info:
+            service.start_storage_migrate(str(target))
+        assert info.value.status == 409
+        assert "下载任务" in str(info.value)
+        assert service.job()["state"] == "failed"
+        assert tasks.blocked_reason is None
+        assert holder["root"] == library
+    finally:
+        release.set()
+    wait_until(lambda: tasks.get(task_id).state is TaskState.DONE)
+
+
+def test_storage_migrate_requires_headroom_and_injected_callbacks(
+    tmp_path: Path, monkeypatch
+):
+    """迁移需要完整空间余量;未装配迁移回调时明确返回 503。"""
+    storage, library = _make_storage_tree(tmp_path)
+    service, _holder, _switched = _make_service(
+        library,
+        storage_root=storage,
+        save_storage_migration=lambda new_storage, new_library: None,
+    )
+    monkeypatch.setattr(service, "_free_bytes_at", lambda _path: HEADROOM_BYTES - 1)
+    with pytest.raises(LibraryLocationError) as info:
+        service.start_storage_migrate(str(tmp_path / "too-small"))
+    assert info.value.status == 507
+    assert service.job()["state"] == "idle"
+
+    unavailable, _holder, _switched = _make_service(library)
+    with pytest.raises(LibraryLocationError) as info:
+        unavailable.start_storage_migrate(str(tmp_path / "unavailable"))
+    assert info.value.status == 503
+
+
+def test_storage_migrate_rejects_running_library_migration(tmp_path: Path, monkeypatch):
+    """库迁移运行期间存储根迁移也返回 409。"""
+    from host import library_location
+
+    storage, library = _make_storage_tree(tmp_path)
+    service, _holder, _switched = _make_service(
+        library,
+        storage_root=storage,
+        save_storage_migration=lambda new_storage, new_library: None,
+    )
+    real_copy = library_location._copy_file
+    started, release = threading.Event(), threading.Event()
+
+    def blocking_copy(source: Path, destination: Path) -> None:
+        started.set()
+        assert release.wait(10)
+        real_copy(source, destination)
+
+    monkeypatch.setattr(library_location, "_copy_file", blocking_copy)
+    try:
+        service.start_migrate(str(tmp_path / "library-copy"))
+        assert started.wait(10)
+        with pytest.raises(LibraryLocationError) as info:
+            service.start_storage_migrate(str(tmp_path / "storage-copy"))
+        assert info.value.status == 409
+        release.set()
+        wait_until(lambda: service.job()["state"] == "done")
+    finally:
+        release.set()
+
+
+def test_storage_migrate_keeps_external_library_setting(tmp_path: Path, monkeypatch):
+    """存储根迁移不复制外置库,也不改其 libraryRoot 设置。"""
+    storage, _pinned_library = _make_storage_tree(tmp_path)
+    external_library = tmp_path / "external-library"
+    _write_library_mark(external_library)
+    (external_library / "outside.bin").write_bytes(b"outside")
+    target = tmp_path / "new-storage"
+    settings = {
+        "storage_root": str(storage),
+        "library_root": str(external_library),
+    }
+
+    def save_settings(new_storage: Path, new_library: Path | None) -> None:
+        settings["storage_root"] = str(new_storage)
+        if new_library is not None:
+            settings["library_root"] = str(new_library)
+
+    service, holder, _switched = _make_service(
+        external_library,
+        storage_root=storage,
+        save_storage_migration=save_settings,
+    )
+    monkeypatch.setattr(
+        service, "_free_bytes_at", lambda _path: HEADROOM_BYTES + 1024
+    )
+    service.start_storage_migrate(str(target))
+    wait_until(lambda: service.job()["state"] == "done")
+    assert settings == {
+        "storage_root": str(target),
+        "library_root": str(external_library),
+    }
+    assert (target / "library-root").exists() is False
+    assert (external_library / "outside.bin").read_bytes() == b"outside"
+    assert holder["root"] == external_library
 
 
 def test_second_job_is_rejected_while_one_is_running(
@@ -446,18 +766,36 @@ def test_open_location_reports_missing_root(tmp_path: Path):
 @pytest.fixture
 def location_host(tmp_path: Path, repo_root: Path):
     """装配存储位置服务的本机服务(当前库为带标记的小库)。"""
-    current = tmp_path / "current"
+    storage_root = tmp_path / "storage"
+    current = storage_root / "library-root"
     _write_library_mark(current, OTHER_LIBRARY_ID)
+    (storage_root / "data").mkdir(parents=True)
+    (storage_root / "data" / "cache.bin").write_bytes(b"cache")
     switched: list[Path] = []
-    holder = {"root": current}
+    holder = {
+        "root": current,
+        "storage": storage_root,
+        "settings": {
+            "storage_root": str(storage_root),
+            "library_root": str(current),
+        },
+    }
 
     def switch(target: Path) -> None:
         switched.append(Path(target))
         holder["root"] = Path(target)
 
+    def save_storage_migration(target: Path, library: Path | None) -> None:
+        holder["settings"] = {
+            "storage_root": str(target),
+            "library_root": str(library) if library is not None else str(current),
+        }
+
     service = LibraryLocationService(
         current_root=lambda: holder["root"],
         switch_root=switch,
+        current_storage_root=lambda: holder["storage"],
+        save_storage_migration=save_storage_migration,
         size_ttl=0,
     )
     host = LibraryHost(
@@ -480,6 +818,8 @@ def test_library_api_reports_location_and_idle_job(location_host):
     host, holder, _switched = location_host
     doc = json.loads(get(host, "/api/library/location").body)
     assert doc["path"] == str(holder["root"])
+    assert doc["storageRoot"] == str(holder["storage"])
+    assert doc["storageBytes"] >= len(b"cache")
     assert doc["libraryId"] == OTHER_LIBRARY_ID
     job = json.loads(get(host, "/api/library/job").body)
     assert job["state"] == "idle"
@@ -501,6 +841,30 @@ def test_library_api_migrate_switches_after_copy(location_host, tmp_path: Path):
     assert holder["root"] == target
     location = json.loads(get(host, "/api/library/location").body)
     assert location["path"] == str(target)
+
+
+def test_library_api_storage_migrate_copies_and_requires_restart(
+    location_host, tmp_path: Path
+):
+    """存储根接口返回后台任务,完成后保存目标并保持旧服务根。"""
+    host, holder, _switched = location_host
+    original_library = holder["root"]
+    target = tmp_path / "new-storage"
+    response = post(host, "/api/library/storage-migrate", {"target": str(target)})
+    assert response.status == 202
+    assert json.loads(response.body)["kind"] == "storage-migrate"
+    wait_until(
+        lambda: json.loads(get(host, "/api/library/job").body)["state"] == "done"
+    )
+    job = json.loads(get(host, "/api/library/job").body)
+    assert job["restartRequired"] is True
+    assert holder["settings"] == {
+        "storage_root": str(target),
+        "library_root": str(target / "library-root"),
+    }
+    assert holder["root"] == original_library
+    assert (original_library / "library.json").is_file()
+    assert (target / "library-root" / "library.json").is_file()
 
 
 def test_library_api_adopt_and_open(location_host, tmp_path: Path, monkeypatch):
@@ -527,9 +891,11 @@ def test_library_api_rejects_bad_requests(location_host):
     host, holder, _switched = location_host
     original_root = holder["root"]
     assert post(host, "/api/library/migrate", {}).status == 400
+    assert post(host, "/api/library/storage-migrate", {}).status == 400
     assert post(host, "/api/library/adopt", {}).status == 400
     assert get(host, "/api/library/nope").status == 404
     assert get(host, "/api/library/migrate").status == 405
+    assert get(host, "/api/library/storage-migrate").status == 405
     assert post(host, "/api/library/location", {}).status == 405
     job = json.loads(get(host, "/api/library/job").body)
     assert job["state"] == "idle"
@@ -546,6 +912,7 @@ def test_library_api_requires_local_client(location_host, monkeypatch):
         ("GET", "/api/library/location", None),
         ("GET", "/api/library/job", None),
         ("POST", "/api/library/migrate", {"target": "D:/x"}),
+        ("POST", "/api/library/storage-migrate", {"target": "D:/x"}),
         ("POST", "/api/library/adopt", {"path": "D:/x"}),
         ("POST", "/api/library/open", {}),
     ):

@@ -44,7 +44,7 @@ WORKSPACE_TOOL_PATHS = frozenset(
         ".opencode/commands/issue-repro.md",
     }
 )
-WORKSPACE_TOOL_PREFIXES = ("maintenance/issue_bot/",)
+WORKSPACE_TOOL_PREFIXES = ("maintenance/issue_bot/", "maintenance/release/")
 
 PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----")
 ASSIGNMENT_RE = re.compile(

@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -487,6 +488,42 @@ def _reclaimable_path_bytes(root: Path, relative_paths: list[str]) -> int:
     )
 
 
+def _extra_asset_references(
+    extra_assets: Iterable[str] | None,
+) -> set[str]:
+    """把调用方给出的额外资产路径折成大小表键。
+
+    Args:
+        extra_assets: 游戏根相对路径；``None`` 表示没有额外引用。
+
+    Returns:
+        set[str]: 仅包含 ``assets/`` 下的归一化路径键。
+
+    Raises:
+        GcError: 传入的不是路径集合，或路径越界。
+    """
+    if extra_assets is None:
+        return set()
+    if isinstance(extra_assets, (str, bytes)):
+        raise GcError("额外资产引用必须是路径集合，不能是单个字符串")
+    try:
+        raw_items = list(extra_assets)
+    except TypeError as exc:
+        raise GcError("额外资产引用必须是可迭代的路径集合") from exc
+    references: set[str] = set()
+    for raw in raw_items:
+        if not isinstance(raw, str) or not raw:
+            raise GcError(f"额外资产引用必须是非空字符串: {raw!r}")
+        try:
+            relative = normalize_relative(raw)
+        except (TypeError, ValueError) as exc:
+            raise GcError(f"额外资产引用含不安全路径: {raw!r}") from exc
+        if not relative.startswith("assets/"):
+            continue
+        references.add(size_table_key(relative))
+    return references
+
+
 def plan_gc(
     library_root: str | Path,
     game: str,
@@ -494,6 +531,7 @@ def plan_gc(
     keep_index: int = 1,
     active_index: GenerationIndex | None = None,
     asset_sizes: dict[str, int] | None = None,
+    extra_assets: Iterable[str] | None = None,
 ) -> GcPlan:
     """规划删除旧版本索引及其不再引用的内容寻址资产。
 
@@ -509,6 +547,9 @@ def plan_gc(
         asset_sizes: 可选的、刚扫描得到的相对游戏根路径到字节数表（键按
             :func:`core.library.paths.size_table_key` 归一）。传入时只筛出
             ``assets/`` 项复用，跳过整棵资产树扫描。调用方必须保证扫描后资产未变。
+        extra_assets: 可选的额外资产引用（游戏根相对路径）。选择性删除后仍有
+            增量观看目录条目时，这些条目引用的文件不在版本化索引里，需要单独
+            保护；非 ``assets/`` 路径忽略，不安全路径报错。
 
     Returns:
         GcPlan: 库根相对的索引与资产删除清单。
@@ -581,6 +622,7 @@ def plan_gc(
         active_index=active_index,
         asset_sizes=asset_sizes,
     )
+    referenced_assets.update(_extra_asset_references(extra_assets))
     remove_generations = sorted(
         set(generations) - set(kept), key=_generation_number
     )

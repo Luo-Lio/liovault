@@ -178,6 +178,9 @@ def export_effect(
     复杂度:
         时间 O(包内对象数 + 节点数 × 每节点组件数)，空间 O(贴图像素)。
     """
+    from collector.unity import ensure_unity_export_importable
+
+    ensure_unity_export_importable()
     import UnityPy
 
     try:

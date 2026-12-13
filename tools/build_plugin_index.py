@@ -122,6 +122,9 @@ def _load_release_status(
         note = raw.get("note")
         if "note" in raw and (not isinstance(note, str) or not note.strip()):
             raise BuildPluginIndexError(f"插件状态 {plugin_id}.note 必须是非空字符串")
+        text_value = raw.get("text")
+        if "text" in raw and (not isinstance(text_value, str) or not text_value.strip()):
+            raise BuildPluginIndexError(f"插件状态 {plugin_id}.text 必须是非空字符串")
         version_meta = raw.get("versions", {})
         if not isinstance(version_meta, dict):
             raise BuildPluginIndexError(f"插件状态 {plugin_id}.versions 必须是对象")
@@ -165,6 +168,7 @@ def _load_release_status(
         statuses[plugin_id] = {
             "status": status,
             "note": note.strip() if isinstance(note, str) else None,
+            "text": text_value.strip() if isinstance(text_value, str) else None,
             "versions": checked_versions,
         }
     return statuses
@@ -278,6 +282,9 @@ def build_plugin_index(
         status_note = statuses.get(plugin_id, {}).get("note")
         if status_note is not None:
             record["statusNote"] = status_note
+        status_text = statuses.get(plugin_id, {}).get("text")
+        if status_text is not None:
+            record["statusText"] = status_text
         plugins.append(record)
 
     document = {

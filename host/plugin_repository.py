@@ -210,6 +210,13 @@ def parse_plugin_index(doc: object, app_version: str = APP_VERSION) -> list[dict
             raise PluginRepositoryError(
                 f"在线插件清单 {label}.statusNote 必须是非空字符串。"
             )
+        status_text = raw.get("statusText")
+        if "statusText" in raw and (
+            not isinstance(status_text, str) or not status_text.strip()
+        ):
+            raise PluginRepositoryError(
+                f"在线插件清单 {label}.statusText 必须是非空字符串。"
+            )
 
         top = _top_record(raw, label, app_version)
         versions = _parse_versions(raw, label, app_version)
@@ -243,6 +250,8 @@ def parse_plugin_index(doc: object, app_version: str = APP_VERSION) -> list[dict
         }
         if status_note is not None:
             record["statusNote"] = status_note.strip()
+        if status_text is not None:
+            record["statusText"] = status_text.strip()
         records.append(record)
     return records
 
@@ -462,7 +471,13 @@ class PluginRepository:
                 f"插件 {plugin_id} {version} 已撤回{suffix}"
             )
         if record["status"] != "released":
-            raise PluginRepositoryError(f"插件 {plugin_id} 当前暂停发布，暂不可安装。")
+            note = record.get("statusNote")
+            label = record.get("statusText")
+            if note:
+                raise PluginRepositoryError(f"插件 {plugin_id} 暂不可安装：{note}")
+            if label:
+                raise PluginRepositoryError(f"插件 {plugin_id} 暂不可安装（{label}）。")
+            raise PluginRepositoryError(f"插件 {plugin_id} 当前暂不可安装。")
         if not version_record["compatible"]:
             raise PluginRepositoryError(
                 version_record["reason"] or "此插件与当前主程序不兼容。"

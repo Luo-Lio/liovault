@@ -41,6 +41,7 @@ from host.maintenance import make_uninstall_fn
 from host.mdns import Advertiser
 from host.path_picker import pick_path
 from host.plugin_repository import PluginRepository
+from host.repair import RepairService
 from host.server import LibraryHost
 from host.settings import Settings, load_settings, save_settings, settings_path
 from host.task_journal import TaskJournal, load_journal, prune_history
@@ -153,8 +154,24 @@ class Launcher:
                 else Path(library_root)
             ),
             switch_root=self.switch_library,
+            current_storage_root=lambda: Path(os.path.abspath(str(writable_root()))),
+            save_storage_migration=self._save_storage_migration,
             tasks_provider=lambda: (
                 self._host.tasks if self._host is not None else None
+            ),
+        )
+        self._repair = RepairService(
+            get_settings=lambda: self._settings["current"],
+            save_settings=self._save_repair_settings,
+            plugins_root=lambda: self._plugins.installed_root,
+            plugin_refresh=self._refresh_repair_plugins,
+            tasks_provider=lambda: (
+                self._host.tasks if self._host is not None else None
+            ),
+            library_root_provider=(
+                lambda: Path(self._host.library_root)
+                if self._host is not None
+                else Path(library_root)
             ),
         )
         self._host = self._build_host(Path(library_root))
@@ -328,6 +345,36 @@ class Launcher:
             self._host.diagnostics_fn = callback
 
     # --- 存储位置切换 ---------------------------------------------------------
+
+    def _save_storage_migration(
+        self, new_storage_root: Path, new_library_root: Path | None
+    ) -> None:
+        """只持久化新存储根设置,不更改当前进程使用的路径。"""
+        with self._switch_lock:
+            current = self._settings["current"]
+            next_settings = dataclasses.replace(
+                current,
+                storage_root=str(new_storage_root),
+                library_root=(
+                    str(new_library_root)
+                    if new_library_root is not None
+                    else current.library_root
+                ),
+            )
+            save_settings(next_settings)
+            self._settings["current"] = next_settings
+
+    def _save_repair_settings(self, next_settings: Settings) -> None:
+        """只保存修复后的路径设置，不切换当前进程正在使用的根目录。"""
+        with self._switch_lock:
+            save_settings(next_settings)
+            self._settings["current"] = next_settings
+
+    def _refresh_repair_plugins(self) -> None:
+        """刷新安装插件，并同步当前 host 的游戏白名单与更新缓存。"""
+        self._plugins.refresh()
+        if self._host is not None:
+            self._host.refresh_plugin_games()
 
     def switch_library(self, new_root) -> None:
         """把运行中的服务切到另一个已校验的库目录(同端口,不重启进程)。
@@ -525,6 +572,7 @@ class Launcher:
             lan_enabled=settings.lan_enabled,
             lan_address=settings.lan_address,
             library_location=self._location,
+            repair=self._repair,
         )
         # 多个 host 共享同一份历史列表:旧 host 的清理/新 host 的合并都写回这里。
         host.task_history = history

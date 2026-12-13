@@ -159,6 +159,38 @@ def test_expected_sha256_mismatch_after_download_raises(tmp_path):
                      opener=Serves(), expected_sha256="0" * 64)
     assert not (tmp_path / "aaaaaaaa.bundle").exists()      # 错包不得留在缓存里
 
+def test_accept_republished_takes_stable_mismatched_content(tmp_path):
+    # 官方同名重发:连续两次字节一致且结构完整时接受,而不是一直失败
+    body = _fake_unityfs(b"republished")
+    calls = []
+    class Serves:
+        def open(self, req, timeout=None):
+            calls.append(1)
+            return _Resp(body)
+    got = fetch_bundle(
+        "https://example.invalid/", "bbbbbbbb.bundle", tmp_path,
+        opener=Serves(), expected_sha256="0" * 64,
+        accept_republished=True, sleep=lambda s: None,
+    )
+    assert got == body
+    assert len(calls) == 2
+
+def test_accept_republished_rejects_unstable_content(tmp_path):
+    # 两次内容不同说明不是稳定的官方重发,仍要失败
+    payloads = [_fake_unityfs(b"one"), _fake_unityfs(b"two")]
+    calls = []
+    class Flips:
+        def open(self, req, timeout=None):
+            data = payloads[len(calls)]
+            calls.append(1)
+            return _Resp(data)
+    with pytest.raises(RuntimeError, match="不稳定"):
+        fetch_bundle(
+            "https://example.invalid/", "cccccccc.bundle", tmp_path,
+            opener=Flips(), expected_sha256="0" * 64,
+            accept_republished=True, sleep=lambda s: None,
+        )
+
 def test_expected_sha256_match_uses_cache_without_network(tmp_path):
     good = _fake_unityfs(b"right")
     (tmp_path / "deadbeef.bundle").write_bytes(good)

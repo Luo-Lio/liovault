@@ -41,11 +41,14 @@ export function switchItems(registry, currentId) {
     const name = safeText(game.name) || id
     const catalog = isObject(game.catalog) ? game.catalog : {}
     const segment = encodeURIComponent(id)
+    // 图标路径必须绝对化：游戏页在 /app/games/<id>/ 下，相对路径会解析到
+    // 当前游戏目录里而 404（菜单里显示成破图）。
+    const icon = catalogIcon(catalog.icon) || `app/assets/games/${segment}/icon.png`
     return [{
       id,
       title: safeText(catalog.title) || name,
       tagline: safeText(catalog.tagline),
-      icon: catalogIcon(catalog.icon) || `app/assets/games/${segment}/icon.png`,
+      icon: icon.startsWith('/') ? icon : '/' + icon,
       href: catalogHref(catalog.href) || `/${segment}`,
     }]
   })

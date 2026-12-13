@@ -80,6 +80,24 @@ def test_rotation_keeps_tail_available_and_recent_lines(isolated_logs):
     assert rotating.backupCount == 3
 
 
+def test_tail_all_reads_rotated_backups_in_time_order(tmp_path):
+    """轮转备份按 .3、.2、.1、主文件顺序拼接,重启后也能看到上一轮日志。"""
+    main = tmp_path / "liovault.log"
+    (tmp_path / "liovault.log.1").write_text("上一轮第二行\n上一轮第三行\n", encoding="utf-8")
+    (tmp_path / "liovault.log.2").write_text("上一轮第一行\n", encoding="utf-8")
+    main.write_text("本次启动\n", encoding="utf-8")
+
+    assert logs.tail_all(10, path=main) == [
+        "上一轮第一行",
+        "上一轮第二行",
+        "上一轮第三行",
+        "本次启动",
+    ]
+    assert logs.tail_all(2, path=main) == ["上一轮第三行", "本次启动"]
+    assert logs.tail_all(0, path=main) == []
+    assert logs.tail_all(5, path=tmp_path / "missing.log") == []
+
+
 def test_reset_for_tests_removes_owned_handlers_and_recent_lines(isolated_logs):
     """测试重置会关闭已装配 handler，并清空内存缓冲。"""
     logger = logs.setup_logging()

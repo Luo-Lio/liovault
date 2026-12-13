@@ -58,6 +58,12 @@ android -> viewer 静态文件和 host HTTP 契约
 
 一次采集先生成范围和下载计划，再下载并导出。下载与导出都按 `downloadWorkers` 并发：导出线程只负责读包与解码，素材写入、进度事件和索引顺序仍由采集线程串行完成，失败与取消语义不变。声明 `stream_bundles` 的模块边下边导出，在途窗口限制为并发数的两倍；下载线程继续取包，采集线程解包写文件，最后一次性上报导出进度，不再等全部包下完再重读缓存。资产与新的版本化索引直写游戏活树，派生文件先写入 `<game>/.next/`。全部就位并通过发布前校验后，`GenerationWriter` 才原子切换 manifest 指针。取消、导出失败、版本漂移或重复键都会终止当前事务，不切换指针；残留由暂存恢复与后续回收处理，不进入新的代际。
 
+## 资源删除
+
+选择性删除通过任务 payload `action="delete"` 提交，`delete_characters` 传角色 ID，`delete_stories` 传剧情键，至少一项非空。插件提供 `validate_delete_selection`、`plan_delete`、`filter_delete_artifacts`、`filter_delete_overlay` 四项删除能力，并实现已有的 `build_derived` 能力。`plan_delete` 返回 `keys`、`story_keys`、`character_ids` 与 `art_ids`：其中 `keys` 标识要从索引和增量清单移除的条目，其他字段供插件按角色、剧情和美术对象过滤派生数据。共享资源按存活条目与剧情程序的引用关系做减法；主程序再移除依赖已删除条目的使用方，并只清理不再有存活依赖者的依赖。计划中的 overlay-only key 不要求存在于基础索引，但仍传给插件过滤器。
+
+主程序按计划构造新索引并重建派生数据，再调用两个过滤能力处理派生产物与 overlay；通过校验后原子发布新代际，并在物化时移除不再被新派生数据或存活 overlay 引用的旧派生文件。派生删除路径与新文件路径一起记录在 `.next/.transaction.json`，manifest 提交后崩溃时恢复会幂等重放，提交前失败或取消则保留原 manifest 指针并清理本次暂存。旧代际回收照常执行，并把存活 overlay 条目引用的 `assets/` 文件与 `derived/` 文档列为额外保留引用，避免删掉仍可播放的按需内容或留下悬空条目。整游戏删除不走选择性删除任务，而走卸载链：主页游戏卡片与设置页入口调用 `POST /api/games/<id>/uninstall`，由卸载流程摘除 manifest 条目并清理游戏目录。
+
 ## HTTP 服务边界
 
 `LibraryHost` 暴露观看层静态文件、配置文档、注册清单、主页文档和库根白名单。库根只允许 `manifest.json`、旧布局的 `generations/`、稳定派生路径 `derived/`，以及当前游戏树的公开段（`assets`、`story`、`view`、`viewer-ext`、`native-ui`、`derived`、`index`、`overrides`）下的文件。未知路径、目录列表、越界路径和不允许的方法默认拒绝。
@@ -86,13 +92,15 @@ android -> viewer 静态文件和 host HTTP 契约
 - `GET /api/library/job`：迁移/接管任务状态（`idle`、`running`、`verifying`、`done`、`failed`）、进度、错误与时间戳。
 - `POST /api/library/migrate`：请求体 `{"target": "<绝对路径>"}`。同步校验目标后返回 202，复制与校验在后台线程，不占用请求线程。
 - `POST /api/library/adopt`：请求体 `{"path": "<已有库目录>"}`，只校验 `manifest.json` 或 `library.json` 并切换，不复制目录。
+- `POST /api/library/storage-migrate`：请求体 `{"target": "<绝对路径>"}`，把存储根下的 `data/`、`plugins/`、`updates/`（库根位于存储根之下时一并带上 `library-root/`）复制校验到新位置。成功后只把新 `storageRoot`（及必要时的新 `libraryRoot`）写进设置，当前进程不切根并保持任务冻结，`job.restartRequired` 为真，重启程序后才生效；失败不写设置并解冻。`GET /api/library/location` 同时返回当前 `storageRoot` 与按同一范围统计的 `storageBytes`。
 - `POST /api/library/open`：用系统文件管理器打开当前库目录。
+- `GET /api/repair/status` 与 `POST /api/repair/run`（请求体 `{"confirm": "repair"}`）：安全修复的诊断与执行。诊断只读检查存储根、库根、布局目录、已安装插件与迁移残存；执行按顺序补齐布局、清掉迁移暂存、把结构损坏的已安装插件目录改名隔离（内容保留，可从插件页重新安装）并刷新插件列表，坏掉的存储或库指针回退到默认值。资源库与已下载文件不删除；指针有变更时同样保持冻结并要求重启生效。
 
 迁移目标必须是绝对路径，不能是当前库、其父目录或子目录，必须不存在或为空目录。复制前拒绝链接与 reparse point，并要求目标剩余空间不少于源库字节加 512 MiB，不足返回 507。复制后核对相对路径集合、文件数与总字节数，再解析目标里的库标记。失败时旧库继续服务，设置不变，任务状态落成 `failed`。同一时刻只允许一个迁移或接管任务，再提交返回 409。
 
 迁移或接管登记后先冻结任务队列，避免复制途中还有写入落进旧库：有 `pending` / `running` 下载任务时直接返回 409，让用户先完成或取消；冻结期间新建采集、安装与更新任务返回 409（`TaskManager` 抛 `TaskBlocked`）。任务完成或失败后自动解冻，不需要重启。
 
-迁移或接管成功后由 `host/launcher.py` 的 `Launcher.switch_library` 做活切换：先落盘新的 `libraryRoot`，再停旧 `LibraryHost`，在同一端口启动新实例；新实例起不来时恢复旧实例与旧设置。设置、凭证、任务日志、任务历史与 CLI 回调由 Launcher 跨实例持有，切换后 `/config.json`、`/api/apps`、`/stats.json` 与 `/api/games/*` 读新库，托盘 URL 不变。`libraryRoot` 只能由存储位置迁移、接管与首次启动的存储根布局写入，`POST /api/settings` 会拒绝该键（400）；`storageRoot` 同样只能由首次启动向导与 `--storage` 写入，接口一并拒绝。便携模式通过环境变量覆盖存储根，不写设置。`GET /api/settings` 仍返回当前值。
+迁移或接管成功后由 `host/launcher.py` 的 `Launcher.switch_library` 做活切换：先落盘新的 `libraryRoot`，再停旧 `LibraryHost`，在同一端口启动新实例；新实例起不来时恢复旧实例与旧设置。设置、凭证、任务日志、任务历史与 CLI 回调由 Launcher 跨实例持有，切换后 `/config.json`、`/api/apps`、`/stats.json` 与 `/api/games/*` 读新库，托盘 URL 不变。`libraryRoot` 只能由存储位置迁移、接管与首次启动的存储根布局写入，`POST /api/settings` 会拒绝该键（400）；`storageRoot` 同样只能由首次启动向导、`--storage`、存储根迁移与安全修复写入，接口一并拒绝。便携模式通过环境变量覆盖存储根，不写设置。`GET /api/settings` 仍返回当前值。
 
 前端选择目录沿用 `POST /api/import/pick` 的 `kind=directory`，拿到路径后再提交迁移或接管。路径选择器本身只在本机可用。
 

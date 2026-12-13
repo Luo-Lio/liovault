@@ -238,7 +238,9 @@ export function createPluginSettings(options = {}) {
       releaseTag.className = remote.status === "paused"
         ? "tag tag-warning"
         : "tag tag-success"
-      releaseTag.textContent = remote.status === "paused" ? "暂停发布" : "已发布"
+      releaseTag.textContent = remote.status === "paused"
+        ? remote.statusText || "暂停发布"
+        : "已发布"
       title.appendChild(releaseTag)
     }
     const id = documentRef.createElement("code")
@@ -263,7 +265,7 @@ export function createPluginSettings(options = {}) {
     const status = documentRef.createElement("p")
     status.className = "plugin-status"
     status.textContent = remote?.status === "paused"
-      ? "暂停发布：" + (remote.statusNote || "该插件当前暂停发布。")
+      ? (remote.statusText || "暂停发布") + "：" + (remote.statusNote || "该插件当前暂不可安装。")
       : onlineOnly ? "在线插件，可安装" : pluginStatusText(plugin)
     status.setAttribute(
       "data-state",

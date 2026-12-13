@@ -328,6 +328,30 @@ def test_collect_prefix_with_no_hit_yields_empty_generation(tmp_path):
     assert (m.games[0].entry_count, m.games[0].complete) == (0, False)
 
 
+def test_collect_on_metadata_generation_publishes_real_generation(
+    tmp_library_with_g0001, tmp_path
+):
+    """目录快照基底上跑窄范围采集：发布真实代际，旧条目合并，metadata 标记清除。"""
+    lib = tmp_library_with_g0001
+    doc = manifest.read_manifest(lib)
+    doc.games[0].metadata = True
+    manifest.write_manifest_atomic(lib, doc)
+
+    index = collect(
+        lib, "tskx", Scope(prefixes=("Assets/AssetBundles/Sprites/Chara/",)),
+        "https://example.invalid/", tmp_path / "cache",
+        _manifest_file(tmp_path, version="v2"), opener=Boom(),
+        report_path=tmp_path / "coverage.json", allow_version_change=True,
+    )
+
+    m = manifest.read_manifest(lib)
+    assert index.generation == "g0002"
+    assert m.games[0].generation == "g0002"
+    assert m.games[0].metadata is False
+    assert m.games[0].entry_count == 1
+    assert m.games[0].source_asset_version == "v2"
+
+
 @pytest.mark.parametrize("kinds", [None, ("story",), [""], [1]])
 def test_select_entries_rejects_invalid_kinds(kinds):
     """Scope.kinds 的非法形状显式报错,不静默退化成全量。"""

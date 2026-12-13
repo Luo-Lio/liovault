@@ -53,7 +53,7 @@ seed/
   download/index.json.gz   # 可选，官方下载清单
 ```
 
-安装插件后，主程序把快照发布成 `metadata=true`、`complete=false` 的代际。索引条目除随包头像外 `files` 为空，不能当成已下载素材；应用列表把这种状态写成「目录已就绪 · 可按需下载」，主页与游戏页先给按需下载入口，整包下载改称「下载全部资源」。该游戏已有激活代际时不会覆盖；快照校验失败只让安装结果的 `seed` 字段带错误，插件本身仍可用。程序升级后启动时会为「插件已装、库里还没有代际」的游戏补发布一次。
+安装插件后，主程序把快照发布成 `metadata=true`、`complete=false` 的代际。索引条目除随包头像外 `files` 为空，不能当成已下载素材；应用列表把这种状态写成「目录已就绪 · 可按需下载」，主页与游戏页先给按需下载入口，整包下载改称「下载全部资源」。该游戏已有激活代际时不会覆盖；快照校验失败只让安装结果的 `seed` 字段带错误，插件本身仍可用。程序升级后启动时会为「插件已装、库里还没有代际」的游戏补发布一次。快照本身可能落后于官方：只有快照的游戏同样参与启动与定时后台检查，官方版本变化或快照清单陈旧时自动执行基础资料更新，以快照代际为基底合并并发布真实代际，先把新角色与新剧情刷进总览，素材仍按需下载，见[更新](updates.md)。
 
 `catalog/` 下的文件不写入游戏树，安装时解压到 `data/cache/<game>/catalog/`，文件名保持下载清单里的 `catalog_file` / `supplement_catalog_file`。已有同名文件且内容一致时跳过，内容不一致时覆盖。DOTABYSS 的取包与导出必须持有与清单同源的 catalog；只带下载清单、不带 catalog 时，空库用户首次按需下载会报 catalog 缺失。`seed.json` 的 `catalogs` 数组记录每份文件的快照路径、目标文件名、字节数、SHA-256 与编码。
 
@@ -97,6 +97,9 @@ seed/
 | `import_load` / `import_scan` / `import_select` / `import_derive` | 可调用 | 资源包读取、扫描、选择展开与派生重建；导入器负责包读取、复制、锁与代际发布 |
 | `import_local_docs` | 可调用 | 可选；读取本地旧代际的派生文档，缺失时不合并旧目录 |
 | `expand_story_selection` | 可调用 | 把剧情批量选择展开成资源键 |
+| `validate_delete_selection` | 可调用 | 校验角色整体与剧情单集删除选择；未提供时拒绝删除任务 |
+| `plan_delete` | 可调用 | 按活动索引、派生目录和 overlay 生成 `keys`、`story_keys`、`character_ids`、`art_ids` 删除计划 |
+| `filter_delete_artifacts` / `filter_delete_overlay` | 可调用 | 从重建派生文件与增量目录补丁中移除删除计划涉及的内容 |
 | `build_derived` | 可调用 | 从代际索引生成派生目录；接受可选关键字 `partial` 时在上一代派生目录上合并，接受 `chapters` 时只重编译本次章节 |
 | `build_generation_artifacts` | 可调用 | 采集时生成代际内派生文件；接受可选关键字 `chapters` 时，按需下载只处理本次章节 |
 | `build_overlay_artifacts` | 可调用 | 增量观看清单模式下的模块产物：返回本次要补的派生文件与相对基础目录的补丁，文件条目可用 `replace` 原地刷新固定路径；优先于 `build_generation_artifacts` |
@@ -109,6 +112,8 @@ seed/
 表里只列与插件接入关系最大的项；`fetch_bundle`、`export_bundle`、`build_collect_module`、`build_derived`、`fetch_snapshot`、`parse_catalogs`、`plan_for_keys`、`build_download_manifest`、`native_ui_assets`、`stream_bundles`、`asset_version` 与 `MANIFEST_RULES_VERSION` 等也在同一组集合里，缺省回退按 `core/module.py` 的说明处理。
 
 `import_profile` 必须返回 `ImportProfile`，且 `game` 与请求的游戏 id 一致；字段结构不合法时抛 `TypeError`，不静默回退。`scan_package` 与 `run_import_task` 接收已解析的插件模块，不再按游戏 id 选择实现。具体导入流程见[资源包导入](resource-import.md)。
+
+插件只有同时提供上述四项删除能力与 `build_derived` 时才支持选择性删除。主程序校验计划里的索引 key，并负责依赖闭包、同游戏锁、取消检查与新代际发布；插件按计划过滤自己的派生目录和 overlay。
 
 ## 版本选择
 
@@ -170,8 +175,9 @@ https://github.com/Luo-Lio/liovault-plugins/releases/download/plugins/plugins.js
 | `sha256` | 是 | zip 的 64 位小写 SHA-256 |
 | `size` | 是 | zip 字节数，1 至 512 MiB |
 | `notes` | 否 | 版本说明 |
-| `status` | 否 | 发布状态：`released` 或 `paused`；缺省按 `released` 处理 |
-| `statusNote` | 否 | 暂停发布原因，非空字符串，仅用于展示 |
+| `status` | 否 | 发布状态，只用两个值：`released`（可下载）或 `paused`（不可下载），缺省按 `released` 处理 |
+| `statusText` | 否 | 不可下载时的显示标签，如待发布、维护中；缺省显示「暂停发布」，仅用于展示 |
+| `statusNote` | 否 | 不可下载原因说明，非空字符串，仅用于展示 |
 | `versions` | 否 | 历史版本数组；缺省时按只有推荐版本的旧清单处理 |
 
 顶层字段描述稳定通道的推荐版本，供默认安装和旧版客户端使用；顶层不能带 `channel`、`yanked` 或 `yankedReason`。`versions` 中每个版本记录：
@@ -189,7 +195,7 @@ https://github.com/Luo-Lio/liovault-plugins/releases/download/plugins/plugins.js
 | `yanked` | 否 | 布尔值；为 `true` 时该版本已撤回，禁止新安装 |
 | `yankedReason` | 否 | 撤回原因，非空字符串，仅用于展示 |
 
-暂停发布的条目仍列在在线仓库中，但不能安装、更新或回滚；已安装版本仍可移除。撤回只针对具体版本：同一插件的其他版本仍可安装，推荐版本本身不能是撤回版本。
+不可下载的条目仍列在在线仓库中，但不能安装、更新或回滚；已安装版本仍可移除。不可下载只用 `paused` 一个状态码，覆盖暂停发布、待发布、维护中各种情形，具体显示由 `statusText`（标签）与 `statusNote`（说明）自定义，缺省标签为「暂停发布」。`statusText` 是较新的可选字段，旧版客户端会忽略它并显示默认标签，不影响在线仓库读取，故待发布条目可以直接写入线上索引，其签名 zip 资产在正式发布前可以尚未上传，服务端在下载前即按状态拒绝。撤回只针对具体版本：同一插件的其他版本仍可安装，推荐版本本身不能是撤回版本。
 
 清单上限 2 MiB，清单读取与插件包下载超时 5 秒。读取成功后内存缓存 5 分钟；网络失败时保留上次有效清单并标记 `stale`，失败结果缓存 30 秒，期间重复打开插件页不会再次等待联网。`GET /api/plugins?refresh=1` 强制刷新。
 
@@ -221,7 +227,7 @@ python -B -m collector.cli serve --library D:\library --plugin-dir D:\work\liova
 python -B tools/build_plugin.py --plugin dotabyss
 ```
 
-默认输出到仓库根 `local/plugin-packages/<id>-<version>.zip`，使用 `local/keys/liovault-build-signing-ed25519.pem` 签名。私钥不在仓库内，构建机从安全位置取得；不要把私钥复制进发布树。
+默认输出到仓库根 `local/plugin-packages/<id>-<version>.zip`，使用 `local/keys/liovault-build-signing-ed25519.pem` 签名。私钥不在仓库内，构建机从安全位置取得；不要把私钥复制进发布树。正式发布构建加 `--require-seed`，包内缺 `<id>/seed/seed.json` 目录快照时直接失败不出包；暂未发布快照的插件不加这个开关。
 
 发布游戏代码改动前先提高 `plugin.json` 的 `version`。同版本包可以覆盖安装，但只有更高版本才会被更新检查和用户视为新版本；版本号与主程序版本无关。
 
@@ -245,7 +251,7 @@ python -B tools/build_plugin_index.py ^
   --status-file D:\work\liovault-plugins\release-status.json
 ```
 
-状态文件是按插件 id 索引的 JSON 对象。顶层写插件级 `status`（`released` 或 `paused`）与可选 `note`；`versions` 按版本号写可选 `channel`（`stable` 或 `canary`）、`yanked` 与撤回原因 `note`：
+状态文件是按插件 id 索引的 JSON 对象。顶层写插件级 `status`（`released` 或 `paused`）、可选 `text`（不可下载时的显示标签）与可选 `note`（说明）；`versions` 按版本号写可选 `channel`（`stable` 或 `canary`）、`yanked` 与撤回原因 `note`：
 
 ```json
 {
@@ -275,7 +281,7 @@ python -B tools/verify_plugin.py --package local/plugin-packages/dotabyss-1.0.0.
 python -B tools/verify_plugin.py --dir D:\LioVault\plugins\dotabyss
 ```
 
-两者执行与安装端一致的清单、签名、哈希、路径与观看层检查。`--allow-unsigned` 只用于开发期的未签名目录，不要用于发布包。
+两者执行与安装端一致的清单、签名、哈希、路径与观看层检查。`--allow-unsigned` 只用于开发期的未签名目录，不要用于发布包。结果 JSON 里带 `seed` 字段报告包内是否带目录快照；正式发布前加 `--require-seed` 复验，缺 `<id>/seed/seed.json` 时校验失败，暂未发布快照的插件不加这个开关。
 
 ## 安装与移除
 

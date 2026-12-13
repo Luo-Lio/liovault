@@ -170,6 +170,7 @@ function normalizeRemotePlugin(raw) {
   const notes = raw.notes === undefined ? null : raw.notes
   const status = raw.status === undefined ? "released" : raw.status
   const statusNote = raw.statusNote
+  const statusText = raw.statusText
   if (!/^[a-z][a-z0-9_-]*$/u.test(id) || !pluginVersion ||
       !Number.isSafeInteger(raw.apiVersion) || raw.apiVersion < 1 ||
       !minAppVersion || !parsedUrl || parsedUrl.protocol !== "https:" ||
@@ -180,7 +181,8 @@ function normalizeRemotePlugin(raw) {
       !(raw.reason === null || typeof raw.reason === "string") ||
       !(notes === null || typeof notes === "string") || !text(raw.name) ||
       !["released", "paused"].includes(status) ||
-      (statusNote !== undefined && (typeof statusNote !== "string" || !text(statusNote)))) return null
+      (statusNote !== undefined && (typeof statusNote !== "string" || !text(statusNote))) ||
+      (statusText !== undefined && (typeof statusText !== "string" || !text(statusText)))) return null
   const plugin = {
     id,
     name: text(raw.name),
@@ -196,6 +198,7 @@ function normalizeRemotePlugin(raw) {
     reason: raw.reason,
   }
   if (statusNote !== undefined) plugin.statusNote = text(statusNote)
+  if (statusText !== undefined) plugin.statusText = text(statusText)
   if (raw.versions !== undefined) {
     const versions = normalizeRemoteVersions(raw.versions, plugin)
     if (!versions) return null
@@ -266,11 +269,11 @@ export function remotePluginAction(plugin, remote, target = null) {
   const chosen = isObject(target) ? target : remote
   const remoteVersion = version(chosen.version)
   if (!remoteVersion) return null
-  if (remote.status !== undefined && remote.status !== "released") {
+  if (remote.status === "paused") {
     return {
       disabled: true,
-      label: "暂停发布",
-      reason: text(remote.statusNote) || "该插件当前暂停发布。",
+      label: text(remote.statusText) || "暂停发布",
+      reason: text(remote.statusNote) || "该插件当前暂不可安装。",
     }
   }
   if (chosen.yanked === true) {

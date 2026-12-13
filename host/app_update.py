@@ -123,6 +123,15 @@ def _copy_file(source: Path, destination: Path) -> None:
     shutil.copy2(source, destination)
 
 
+def _link_or_copy(source: Path, destination: Path) -> None:
+    """优先硬链接、失败退回复制(供 copytree 的 copy_function)。"""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(source, destination)
+    except OSError:
+        shutil.copy2(source, destination)
+
+
 def _spawn_detached(command: list[str], *, cwd: Path, env: Mapping[str, str] | None = None) -> None:
     """以脱离当前会话的方式启动 helper。"""
     options: dict[str, Any] = {
@@ -182,6 +191,41 @@ def _find_source_root(extracted: Path) -> Path:
         if all((candidate / relative).is_file() for relative in _REQUIRED_SOURCE_FILES):
             return candidate
     raise AppUpdateError(400, "源码包结构不对,缺少 collector/cli.py 等必需文件")
+
+
+def _root_exes(root: Path) -> list[Path]:
+    """列出根目录下的 exe 文件(按名排序)。"""
+    if not root.is_dir():
+        return []
+    return sorted(p for p in root.iterdir() if p.is_file() and p.suffix.lower() == ".exe")
+
+
+def _find_onedir_root(extracted: Path) -> Path:
+    """在解压结果中找到根目录含 exe 的 onedir 程序根。"""
+    candidates = [extracted]
+    candidates.extend(
+        child for child in sorted(extracted.iterdir()) if child.is_dir()
+    )
+    for candidate in candidates:
+        if _root_exes(candidate):
+            return candidate
+    raise AppUpdateError(400, "程序包结构不对,根目录缺少 exe")
+
+
+def _promote_extracted_root(staged: Path, root: Path) -> Path:
+    """把真正的程序根提到暂存根,helper 只认一个目录。"""
+    if root == staged:
+        return staged
+    promoted = staged.with_name(staged.name + "-root")
+    try:
+        os.replace(root, promoted)
+        _remove_tree(staged)
+        os.replace(promoted, staged)
+    except OSError as exc:
+        _remove_tree(staged)
+        _remove_tree(promoted)
+        raise AppUpdateError(500, f"整理程序包失败：{exc}") from None
+    return staged
 
 
 class AppUpdateService:
@@ -743,23 +787,52 @@ class AppUpdateService:
             except (AppUpdateError, OSError, zipfile.BadZipFile) as exc:
                 _remove_tree(staged)
                 raise AppUpdateError(400, f"解压源码包失败：{exc}") from None
-            if source_root != staged:
-                # 把真正的源码根提到暂存根,helper 只认一个目录。
-                promoted = staged.with_name(staged.name + "-root")
-                try:
-                    os.replace(source_root, promoted)
-                    _remove_tree(staged)
-                    os.replace(promoted, staged)
-                except OSError as exc:
-                    _remove_tree(staged)
-                    _remove_tree(promoted)
-                    raise AppUpdateError(500, f"整理源码包失败：{exc}") from None
+            _promote_extracted_root(staged, source_root)
             return staged, backup
 
         if self.target_path is None:
             raise AppUpdateError(500, "冻结态缺少当前 exe 路径,无法安装")
         if not self.target_path.is_file():
             raise AppUpdateError(500, f"当前程序不存在: {self.target_path}")
+        layout = app_version.frozen_layout()
+        if asset.name.lower().endswith(".zip"):
+            # onedir 程序包(zip):整目录替换。单文件安装不能走这条路:
+            # 便携模式下库就放在 exe 同目录,整目录搬走会弄丢库位置,
+            # 首次迁移到文件夹形态必须手动安装一次。
+            if layout != "onedir":
+                raise AppUpdateError(
+                    400,
+                    "下载的是文件夹版程序包,当前是单文件安装,请先手动安装文件夹版",
+                )
+            install_dir = self.target_path.parent
+            staged = install_dir.parent / f".liovault-update-{unique}"
+            backup = install_dir.parent / (
+                f"{install_dir.name}.backup-{self.version}-{stamp}-{unique}"
+            )
+            _remove_tree(staged)
+            staged.mkdir(parents=True, exist_ok=False)
+            try:
+                _safe_extract_zip(download_path, staged)
+                program_root = _find_onedir_root(staged)
+                _promote_extracted_root(staged, program_root)
+            except (AppUpdateError, OSError, zipfile.BadZipFile) as exc:
+                _remove_tree(staged)
+                if isinstance(exc, AppUpdateError):
+                    raise
+                raise AppUpdateError(400, f"解压程序包失败：{exc}") from None
+            exes = _root_exes(staged)
+            if len(exes) != 1:
+                _remove_tree(staged)
+                raise AppUpdateError(400, "程序包结构不对,根目录必须恰好含一个 exe")
+            if exes[0].name != self.target_path.name:
+                # 重启命令按当前 exe 名构造,包内 exe 改名对齐。
+                exes[0].rename(staged / self.target_path.name)
+            return staged, backup
+        if layout == "onedir":
+            raise AppUpdateError(
+                400,
+                "下载的是单文件程序包,当前是文件夹安装,请下载文件夹版更新包",
+            )
         staged = self.target_path.parent / f".liovault-update-{unique}.exe"
         backup = self.target_path.with_name(
             f"{self.target_path.name}.backup-{self.version}-{stamp}-{unique}"
@@ -787,6 +860,13 @@ class AppUpdateService:
             return target, backup_path, failed
         if self.target_path is None:
             raise AppUpdateError(500, "冻结态缺少当前 exe 路径,无法回滚")
+        if backup_path.is_dir():
+            # onedir 回滚:备份与当前安装都是整目录,helper 按目录替换。
+            install_dir = self.target_path.parent
+            failed = install_dir.parent / (
+                f"{install_dir.name}.failed-{self.version}-{stamp}-{unique}"
+            )
+            return install_dir, backup_path, failed
         failed = self.target_path.with_name(
             f"{self.target_path.name}.failed-{self.version}-{stamp}-{unique}"
         )
@@ -819,6 +899,25 @@ class AppUpdateService:
         )
         return env
 
+    def _prepare_helper_exe(self) -> Path:
+        """准备独立运行的 helper exe;onedir 形态要连 _internal 一起带上。"""
+        exe_src = Path(sys.executable).resolve()
+        self.helpers_root.mkdir(parents=True, exist_ok=True)
+        if app_version.frozen_layout() != "onedir":
+            helper = self.helpers_root / f"helper-{uuid.uuid4().hex[:12]}.exe"
+            _copy_file(exe_src, helper)
+            return helper
+        helper_dir = self.helpers_root / f"helper-{uuid.uuid4().hex[:12]}"
+        helper_dir.mkdir(parents=True, exist_ok=False)
+        helper = helper_dir / exe_src.name
+        _copy_file(exe_src, helper)
+        internal_src = exe_src.parent / "_internal"
+        if internal_src.is_dir():
+            shutil.copytree(
+                internal_src, helper_dir / "_internal", copy_function=_link_or_copy
+            )
+        return helper
+
     def _helper_command(
         self,
         *,
@@ -832,18 +931,26 @@ class AppUpdateService:
         target_path = target if target is not None else (
             self.install_root if self.kind == "source" else self.target_path
         )
+        if (
+            target is None
+            and self.kind == "frozen"
+            and self.target_path is not None
+            and staged.is_dir()
+        ):
+            # onedir 安装:替换目标是 exe 所在的程序文件夹,不是 exe 文件本身。
+            target_path = self.target_path.parent
         if target_path is None:
             raise AppUpdateError(500, "缺少更新目标路径")
         if self.kind == "source":
             executable = [sys.executable, "-m", "collector.cli"]
         else:
-            self.helpers_root.mkdir(parents=True, exist_ok=True)
-            helper = self.helpers_root / f"helper-{uuid.uuid4().hex[:12]}.exe"
-            _copy_file(Path(sys.executable).resolve(), helper)
-            executable = [str(helper)]
+            executable = [str(self._prepare_helper_exe())]
         restart = list(self.restart_args)
         if self.kind == "frozen" and restart:
-            restart[0] = str(target_path)
+            if target_path.is_dir() and self.target_path is not None:
+                restart[0] = str(target_path / self.target_path.name)
+            else:
+                restart[0] = str(target_path)
         arguments = [
             "update-helper",
             "--mode",

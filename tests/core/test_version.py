@@ -46,3 +46,23 @@ def test_distribution_helpers_follow_frozen_marker(monkeypatch):
     assert version.is_frozen() is True
     assert version.distribution_kind() == "frozen"
     assert version.executable_path().name == "dsv.exe"
+
+
+def test_frozen_layout_distinguishes_source_onefile_onedir(monkeypatch, tmp_path):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "dsv.exe"))
+    assert version.frozen_layout() == "source"
+
+    # 单文件:MEIPASS 指向 Temp 解压目录,exe 旁没有 _internal。
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "_MEI00001"), raising=False)
+    assert version.frozen_layout() == "onefile"
+
+    # 文件夹形态(PyInstaller 新版):MEIPASS 本身就是 _internal。
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "app" / "_internal"), raising=False)
+    assert version.frozen_layout() == "onedir"
+
+    # 文件夹形态(旧版 MEIPASS 指程序根、_internal 在 exe 旁)。
+    (tmp_path / "_internal").mkdir()
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert version.frozen_layout() == "onedir"

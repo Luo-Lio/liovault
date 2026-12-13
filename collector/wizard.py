@@ -75,13 +75,14 @@ PAYLOAD_KEYS = frozenset(
     {
         "game", "action", "update_mode", "selection", "story_keys",
         "package_path", "import_selection", "delete_package", "overlay",
+        "delete_characters", "delete_stories",
         *PAYLOAD_DEFAULTS,
     }
 )
 
 #: 允许的任务动作。``update`` = 游戏更新;``install`` = 首次安装;
 #: ``import`` = 从本地资源包选择性导入并发布新代际。
-ACTIONS = ("", "refresh_index", "update", "install", "import")
+ACTIONS = ("", "refresh_index", "update", "install", "import", "delete")
 
 #: 资源包导入允许的分类按游戏在 :mod:`core.library.import_profile` 中定义。
 #: 允许的更新模式。
@@ -216,6 +217,42 @@ def validate_payload(
     if overlay and action:
         raise ValueError("overlay 只能用于普通采集,不能和 action 一起使用")
     module = module_resolver(game) if module_resolver is not None else None
+
+    if action == "delete":
+        allowed_delete_keys = {
+            "game", "action", "delete_characters", "delete_stories",
+        }
+        extra = sorted(set(payload) - allowed_delete_keys)
+        if extra:
+            raise ValueError(f"action=delete 不接受这些字段: {extra}")
+        delete_characters = list(dict.fromkeys(_require_str_list(
+            payload.get("delete_characters", []), "delete_characters"
+        )))
+        delete_stories = list(dict.fromkeys(_require_str_list(
+            payload.get("delete_stories", []), "delete_stories"
+        )))
+        if not delete_characters and not delete_stories:
+            raise ValueError("action=delete 至少需要一个角色或剧情键")
+        if not callable(optional_capability(module, "validate_delete_selection")):
+            raise ValueError(f"游戏 {game!r} 不支持资源删除")
+        if not callable(optional_capability(module, "plan_delete")):
+            raise ValueError(f"游戏 {game!r} 未提供资源删除选择器")
+        for capability in ("build_derived", "filter_delete_artifacts", "filter_delete_overlay"):
+            if not callable(optional_capability(module, capability)):
+                raise ValueError(f"游戏 {game!r} 未提供删除所需能力: {capability}")
+        optional_capability(module, "validate_delete_selection")(
+            delete_characters, delete_stories
+        )
+        return {
+            "action": "delete",
+            "game": game,
+            "delete_characters": delete_characters,
+            "delete_stories": delete_stories,
+        }
+
+    delete_only = {"delete_characters", "delete_stories"}.intersection(payload)
+    if delete_only:
+        raise ValueError("delete_characters/delete_stories 只能用于 action=delete")
 
     if action == "install":
         forbidden = {
@@ -538,6 +575,21 @@ def make_runner(
         action = payload.get("action")
         overlay = bool(payload.get("overlay", False))
         entry = _load_game_modules(Path(games_root), plugins).get(game)
+        if action == "delete":
+            from collector.pipeline.delete import delete_selected
+
+            if entry is None:
+                raise ValueError(f"未注册游戏: {game}")
+            return delete_selected(
+                library_root,
+                game,
+                entry,
+                payload["delete_characters"],
+                payload["delete_stories"],
+                on_progress=on_progress,
+                should_cancel=should_cancel,
+                prune_keep=prune_keep,
+            )
         if action == "import":
             # 资源包导入不走采集流水线:直接读包内索引与派生文件,复制选中文件后
             # 发布新代际。取消与进度语义与原 runner 一致。

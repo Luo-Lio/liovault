@@ -170,6 +170,33 @@ def test_validate_payload_accepts_assets_prefixes_in_order():
     ]
 
 
+def test_tasks_api_accepts_delete_and_rejects_invalid_delete_payload(api_host, monkeypatch):
+    """HTTP 任务 API 对删除能力做校验，合法请求进入既有任务队列。"""
+    from core import registry
+
+    module = SimpleNamespace(
+        validate_delete_selection=lambda characters, stories: None,
+        plan_delete=lambda *args, **kwargs: {},
+        build_derived=lambda *args, **kwargs: {},
+        filter_delete_artifacts=lambda *args, **kwargs: {},
+        filter_delete_overlay=lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(registry, "load_game_modules", lambda *args, **kwargs: {"tskx": module})
+
+    invalid = post(api_host, "/api/tasks", {
+        "game": "tskx", "action": "delete", "delete_characters": [],
+        "delete_stories": [],
+    })
+    accepted = post(api_host, "/api/tasks", {
+        "game": "tskx", "action": "delete",
+        "delete_characters": ["alice"], "delete_stories": ["story-1"],
+    })
+
+    assert invalid.status == 400
+    assert json.loads(accepted.body)["id"]
+    assert accepted.status == 202
+
+
 def test_validate_payload_import_merges_duplicate_character_categories():
     """导入选择按角色合并分类;未知分类、空选择与未知游戏一律拒绝。"""
     got = validate_payload(
@@ -990,6 +1017,7 @@ def test_library_endpoints_absent_without_service(api_host):
     assert get(api_host, "/api/library/location").status == 503
     assert get(api_host, "/api/library/job").status == 503
     assert post(api_host, "/api/library/migrate", {"target": "D:/x"}).status == 503
+    assert post(api_host, "/api/library/storage-migrate", {"target": "D:/x"}).status == 503
 
 
 def test_library_endpoints_reject_lan_before_auth(api_host, monkeypatch):

@@ -40,7 +40,12 @@ def test_build_command_passes_icon_option(tmp_path):
 
 
 def test_build_command_collects_plugin_runtime_dependencies(tmp_path):
-    """插件代码不在发布树里，DOTABYSS 用的 msgpack 必须显式整包收集。"""
+    """插件代码不在发布树里，DOTABYSS 用的 msgpack 必须显式整包收集.
+
+    fmod_toolkit 带 fmod.dll、pyfmodex 在其 importer 里是动态导入，
+    两个包都必须显式整包收集，否则冻结包会在导纹理时因 DLL 加载
+    失败整包报错。
+    """
     command = build_smoke.build_command(tmp_path / "LioVault", tmp_path / "icon.ico")
 
     pairs = [
@@ -49,6 +54,8 @@ def test_build_command_collects_plugin_runtime_dependencies(tmp_path):
         if part == "--collect-all"
     ]
     assert ("--collect-all", "msgpack") in pairs
+    assert ("--collect-all", "fmod_toolkit") in pairs
+    assert ("--collect-all", "pyfmodex") in pairs
 
 
 def test_build_command_uses_windowed_subsystem(tmp_path):
@@ -57,6 +64,9 @@ def test_build_command_uses_windowed_subsystem(tmp_path):
 
     assert "--windowed" in command
     assert "--hide-console" not in command
+    # 文件夹形态:运行时与原生库都留在程序文件夹,不向 Temp 解压。
+    assert "--onedir" in command
+    assert "--onefile" not in command
 
 
 def test_build_command_includes_vendor_when_present(tmp_path):

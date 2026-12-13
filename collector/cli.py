@@ -115,7 +115,7 @@ def _library_arg(args: argparse.Namespace, settings: Settings | None = None) -> 
     复杂度:
         时间/空间 O(1)(不含读设置文件)。
     """
-    if args.library is not None:
+    if getattr(args, "library", None) is not None:
         return args.library
     configured = (
         _settings_library_path(settings)
@@ -1159,20 +1159,29 @@ def _serve(args: argparse.Namespace) -> int:
             if host is None:
                 raise RuntimeError("服务尚未启动，无法导出诊断")
             task_history = list(host.task_history)
+            task_logs: dict[str, list[str]] = {}
             if host.tasks is not None:
-                task_history.extend(record.to_wire() for record in host.tasks.list())
+                records = list(host.tasks.list())
+                task_history.extend(record.to_wire() for record in records)
+                for record in records:
+                    try:
+                        lines = host.tasks.task_log(record.id)
+                    except Exception:
+                        lines = []
+                    task_logs[record.id] = list(lines)[-30:]
             try:
-                from host.logs import tail
+                from host.logs import tail_all
             except ImportError:
                 log_lines = []
             else:
-                log_lines = tail(300)
+                log_lines = tail_all(1000)
             settings = host.settings_reader() if host.settings_reader is not None else None
             return build_diagnostics_zip(
                 Path(host.library_root),
                 settings=settings,
                 task_history=task_history,
                 log_lines=log_lines,
+                task_logs=task_logs,
             )
 
         launcher.diagnostics_fn = diagnostics

@@ -109,6 +109,10 @@ OPTIONAL_CALLABLES = frozenset({
     "import_derive",
     "import_local_docs",
     "expand_story_selection",
+    "filter_delete_artifacts",
+    "filter_delete_overlay",
+    "plan_delete",
+    "validate_delete_selection",
     "validate_update_selection",
     "cli",
 })
@@ -192,8 +196,11 @@ class GameModule(Protocol):
       ``native_ui_assets`` 缺失时没有额外原生 UI 资源。资源包导入通过
       ``import_profile``、``import_load``、``import_scan``、``import_select``、
       ``import_derive`` 与可选的 ``import_local_docs`` 分派；剧情批量选择与
-      更新选择校验分别由 ``expand_story_selection``、``validate_update_selection``
-      提供；``cli`` 返回插件专属的 index/collect/update handler。``asset_version``
+      更新与删除选择校验分别由 ``expand_story_selection``、
+      ``validate_update_selection``、``validate_delete_selection`` 提供；
+      ``plan_delete`` 把删除请求解析为索引条目、overlay 与派生目录的过滤计划，
+      ``filter_delete_artifacts`` 与 ``filter_delete_overlay`` 按计划清除派生产物；
+      ``cli`` 返回插件专属的 index/collect/update handler。``asset_version``
       在 TSKX 上是可调用的版本计算器，在 Aoharu 上是字符串版本值。
     - ``OPTIONAL_FLAGS``：``stream_bundles``、``refresh_roles_from_classifier``、
       ``require_complete_source_identity``、``require_full_initial_scope``、

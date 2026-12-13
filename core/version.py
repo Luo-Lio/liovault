@@ -154,6 +154,26 @@ def distribution_kind() -> str:
     return "frozen" if is_frozen() else "source"
 
 
+def frozen_layout() -> str:
+    """返回冻结程序的文件布局。
+
+    单文件形态每次启动把运行时解压到 Temp 的 ``_MEI`` 目录,文件夹
+    (onedir)形态则把 ``_internal`` 放在 exe 同目录的程序文件夹里;
+    杀毒软件对前者的拦截概率明显更高,诊断与更新安装路径要靠这个区分。
+
+    Returns:
+        str: ``"onedir"``、``"onefile"`` 或 ``"source"``。
+    """
+    if not is_frozen():
+        return "source"
+    meipass = Path(getattr(sys, "_MEIPASS", "") or "")
+    if meipass.name == "_internal":
+        return "onedir"
+    if (Path(sys.executable).resolve().parent / "_internal").is_dir():
+        return "onedir"
+    return "onefile"
+
+
 def install_root() -> Path:
     """返回程序更新时要整体替换的根路径。
 

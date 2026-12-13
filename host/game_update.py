@@ -191,15 +191,11 @@ class GameUpdateCenter:
                     title="无法检查更新",
                     reason=f"资源库清单不可用：{library_error}",
                 )
-            elif pointer is None or metadata_only:
+            elif pointer is None:
                 item = _base_item(
                     game, name, False, "not-installed", checked_at,
                     title="资源未下载",
-                    reason=(
-                        "插件已安装，但本机只有目录快照；素材还没有下载。"
-                        if metadata_only
-                        else "插件已安装，但本机还没有这个游戏的资源。"
-                    ),
+                    reason="插件已安装，但本机还没有这个游戏的资源。",
                 )
             elif provider is not None:
                 # 保留实例级 checker 替换点，便于旧调用方与测试注入检查器。
@@ -224,6 +220,19 @@ class GameUpdateCenter:
                             network_timeout=self.network_timeout,
                         )
                     )
+                if metadata_only:
+                    # 只有目录快照时仍按官方版本检查：快照可能落后于官方，
+                    # 基础资料更新会把新角色与新剧情先刷进总览。installed 保持
+                    # False，更新坞继续给按需下载与下载全部资源入口；light
+                    # 发布真实代际后由清单指针自然变为已安装。
+                    item = copy.deepcopy(item)
+                    item["installed"] = False
+            elif metadata_only:
+                item = _base_item(
+                    game, name, False, "not-installed", checked_at,
+                    title="资源未下载",
+                    reason="插件已安装，但本机只有目录快照；素材还没有下载。",
+                )
             else:
                 item = _base_item(
                     game,
@@ -275,7 +284,6 @@ class GameUpdateCenter:
             # 只显示「资源是新版」却没有可点的动作。
             item["manifestStale"] = bool(
                 pointer is not None
-                and not metadata_only
                 and uses_manifest
                 and (
                     rules_stale
@@ -287,8 +295,8 @@ class GameUpdateCenter:
                     )
                 )
             )
-            item["canRefreshManifest"] = (
-                uses_manifest and pointer is not None and not metadata_only
+            item["canRefreshManifest"] = bool(
+                uses_manifest and pointer is not None
             )
             results.append(item)
 
@@ -297,12 +305,14 @@ class GameUpdateCenter:
         self._cached_at = now_monotonic
         return result
 
-    def apply(self, game: str, mode: str | None = None) -> str:
+    def apply(self, game: str, mode: str | None = None, *, background: bool = False) -> str:
         """校验更新状态后，按更新范围把任务加入现有任务队列。
 
         Args:
             game: 游戏 id。
             mode: 更新范围;省略时使用该游戏的首个可用范围。
+            background: 是否为后台自动发起的更新。后台任务会在同游戏有
+                用户任务提交时让位,避免长更新挡住导入。
 
         Returns:
             str: 新任务 id。
@@ -310,10 +320,9 @@ class GameUpdateCenter:
         _registry, _game_info, pointer = self._registered_game(game)
         if pointer is None:
             raise GameUpdateError(409, "尚未安装")
-        if pointer.get("metadata") is True:
-            raise GameUpdateError(
-                409, "当前只有目录快照，素材尚未下载；请先从下载入口下载完整资源"
-            )
+        # 只有目录快照（metadata 代际）时也允许基础资料更新：它以快照代际为
+        # 基底刷新下载清单并只采总览所需的最小资源，发布真实代际后自动更新
+        # 与按需下载入口照常工作，不再要求先下载完整资源。
         provider = self._providers().get(game)
         mode_specs = provider.modes if provider is not None else ()
         allowed_modes = {spec.id for spec in mode_specs}
@@ -355,7 +364,7 @@ class GameUpdateCenter:
         except (OSError, TypeError, ValueError) as exc:
             raise GameUpdateError(400, f"更新任务参数无效：{exc}") from None
         try:
-            return str(self.tasks.start(normalized))
+            return str(self.tasks.start(normalized, background=background))
         except DuplicateTaskError as exc:
             raise GameUpdateError(409, str(exc)) from None
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
@@ -590,7 +599,7 @@ class GameUpdateCenter:
                     })
                 continue
             try:
-                task_id = self.apply(game, "light")
+                task_id = self.apply(game, "light", background=True)
             except GameUpdateError as exc:
                 errors.append({"game": game, "message": _readable_error(exc)})
             except Exception as exc:

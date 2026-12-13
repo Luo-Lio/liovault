@@ -200,6 +200,34 @@ def test_build_writes_manifest_and_signature(tmp_path):
     assert len(base64.b64decode(signature.strip())) == 64
 
 
+def test_build_accepts_onedir_folder_as_zip_asset(tmp_path):
+    """onedir 文件夹打成 zip 冻结资产,内容直接位于 zip 根。"""
+    root = tmp_path / "LioVault"
+    _source_tree(root)
+    folder = tmp_path / "dsv"
+    (folder / "_internal").mkdir(parents=True)
+    (folder / "dsv.exe").write_bytes(b"MZ fake onedir program")
+    (folder / "_internal" / "base_library.zip").write_bytes(b"runtime")
+    out = tmp_path / "release"
+
+    result = build_update.build(
+        version="0.2.0",
+        notes="",
+        published_at="2026-12-13T00:00:00Z",
+        destructive=False,
+        min_version="",
+        private_key=_private_key(),
+        out=out,
+        exe=folder,
+        source_root=root,
+    )
+
+    doc = json.loads(result["manifest"].read_bytes())
+    assert doc["assets"]["frozen"]["name"] == "liovault-0.2.0.zip"
+    with zipfile.ZipFile(out / "liovault-0.2.0.zip") as archive:
+        assert set(archive.namelist()) == {"dsv.exe", "_internal/base_library.zip"}
+
+
 def test_build_requires_an_asset(tmp_path):
     with pytest.raises(build_update.BuildError, match="至少"):
         build_update.build(

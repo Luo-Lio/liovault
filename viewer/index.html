@@ -480,10 +480,40 @@
           <code class="path-value" id="storagePath">读取中…</code>
           <div class="path-meta" id="storageMeta">—</div>
         </div>
-        <div class="path-box">
+        <div class="path-box path-box-root">
           <span class="path-label">存储根</span>
           <code class="path-value" id="storageRootPath">读取中…</code>
           <div class="path-meta" id="storageRootMeta">资源、清单、缓存、插件与更新</div>
+          <button class="btn btn-quiet path-root-action" type="button" id="storageRootMigrateBtn">迁移存储根</button>
+        </div>
+        <div class="repair-section" id="repairSection" role="group" aria-labelledby="repairTitle" aria-disabled="true">
+          <div class="repair-head">
+            <div class="repair-copy">
+              <h4 id="repairTitle">修复程序</h4>
+              <p>只修复配置、目录结构与损坏插件，不删除资源库和已下载文件。损坏插件会被隔离改名，不会删除；之后可从插件页重新安装。</p>
+            </div>
+            <div class="repair-controls">
+              <button class="btn btn-quiet" type="button" id="repairCheckBtn" disabled>检查</button>
+              <button class="btn btn-solid" type="button" id="repairRunBtn" disabled>执行安全修复</button>
+            </div>
+          </div>
+          <p class="repair-local-note" id="repairLocalNote" role="status">修复程序只允许在本机操作。</p>
+          <p class="repair-status" id="repairStatus" role="status" aria-live="polite" data-state="idle">尚未检查修复状态。</p>
+          <p class="repair-error" id="repairError" role="alert" hidden></p>
+          <div class="repair-diagnostic" id="repairDiagnostic" hidden>
+            <h5>检查发现的问题</h5>
+            <ul class="repair-list" id="repairProblemList" aria-label="检查发现的问题"></ul>
+          </div>
+          <div class="repair-output" id="repairOutput" hidden>
+            <h5>修复结果</h5>
+            <h6>已执行的操作</h6>
+            <ul class="repair-list" id="repairActionList" aria-label="已执行的操作"></ul>
+            <div id="repairRemainingWrap" hidden>
+              <h6>修复后仍存在的问题</h6>
+              <ul class="repair-list is-problem" id="repairRemainingList" aria-label="修复后仍存在的问题"></ul>
+            </div>
+            <p class="repair-restart" id="repairRestartHint" role="status" hidden>请关闭并重新打开程序后生效</p>
+          </div>
         </div>
         <div class="setting-row">
           <div class="setting-text"><span class="setting-name">迁移到新位置</span><span class="setting-help">只把库资源复制到新目录，校验后切换；不搬存储根下的 data、plugins、updates，也不迁移设置与任务记录。旧目录保留，确认无误后可手动删除。</span></div>
@@ -496,6 +526,18 @@
         <div class="setting-row">
           <div class="setting-text"><span class="setting-name">打开所在文件夹</span><span class="setting-help">在文件资源管理器中查看当前库目录。</span></div>
           <button class="btn btn-quiet" type="button" id="storageOpenBtn">打开</button>
+        </div>
+        <div class="setting-row storage-uninstall-row" id="storageUninstallRow" hidden>
+          <div class="setting-text">
+            <span class="setting-name">删除某个游戏的全部资源</span>
+            <span class="setting-help" id="storageUninstallNote" role="status">正在读取本机游戏资源…</span>
+          </div>
+          <div class="setting-inline storage-uninstall-controls">
+            <select class="select" id="storageUninstallGame" aria-label="选择要删除资源的游戏" disabled>
+              <option value="">正在读取游戏…</option>
+            </select>
+            <button class="btn btn-danger" type="button" id="storageUninstallButton" disabled>删除全部资源</button>
+          </div>
         </div>
         <p class="settings-note" id="storageJobNote" role="status">迁移期间不要关闭程序；移动大库可能需要几分钟。迁移和导入都只处理资源，不动设置与任务记录。</p>
       </section>
@@ -690,7 +732,7 @@
         </div>
         <div class="setting-row">
           <div class="setting-text"><span class="setting-name">诊断包</span><span class="setting-help">包含日志、版本与库状态；局域网地址会脱敏。</span></div>
-          <a class="btn btn-quiet" href="/api/diagnostics">导出</a>
+          <button class="btn btn-quiet" type="button" id="settingsDiagnostics">导出</button>
         </div>
         <div class="setting-row">
           <div class="setting-text"><span class="setting-name">免责声明</span><span class="setting-help">免费开源、资源版权与第三方兼容边界的完整说明；可随时重新查看。</span></div>
@@ -728,10 +770,10 @@
 
 <!-- 卸载确认 -->
 <div class="scrim" id="uninstallScrim" hidden></div>
-<div class="dialog" id="uninstallDialog" role="dialog" aria-modal="true" aria-labelledby="uninstallTitle" hidden>
+<div class="dialog" id="uninstallDialog" role="dialog" aria-modal="true" aria-labelledby="uninstallTitle" aria-describedby="uninstallLede uninstallNote" hidden>
   <h2 id="uninstallTitle">卸载游戏</h2>
   <p class="dialog-lede" id="uninstallLede"></p>
-  <p class="dialog-note" id="uninstallNote"></p>
+  <p class="dialog-note" id="uninstallNote" aria-live="polite"></p>
   <div class="dialog-actions">
     <button class="btn btn-ghost" type="button" id="uninstallCancel">取消</button>
     <button class="btn btn-danger" type="button" id="uninstallConfirm">确认卸载</button>

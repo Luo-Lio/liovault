@@ -188,6 +188,25 @@ def test_import_publishes_selected_entries_with_module_capabilities(tmp_path):
     assert (library / "demo" / "assets" / "hello.txt").read_bytes() == b"hello"
 
 
+def test_import_retargets_view_overlay_to_new_generation(tmp_path):
+    """导入发布新代际后,增量观看清单的代际号要跟过去。"""
+    package, _entry = _package(tmp_path)
+    library = tmp_path / "library"
+    first = run_import_task(
+        library_root=library, payload=_payload(package), module=_FakeModule()
+    )
+    overlay = library / "demo" / "derived" / "view" / "overlay.json"
+    _json(overlay, {"schema": 1, "game": "demo", "generation": first, "entries": []})
+
+    second = run_import_task(
+        library_root=library, payload=_payload(package), module=_FakeModule()
+    )
+
+    assert second != first
+    document = json.loads(overlay.read_text(encoding="utf-8"))
+    assert document["generation"] == second
+
+
 def test_import_reports_missing_capability(tmp_path):
     """插件声明导入契约但缺关键能力时给出可读错误。"""
     package, _entry = _package(tmp_path)

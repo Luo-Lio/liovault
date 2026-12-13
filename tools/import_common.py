@@ -420,6 +420,11 @@ def merge_entries(
     for key in sorted(imported_by_key):
         entry = imported_by_key[key]
         if key in positions:
+            local_entry = ordered[positions[key]]
+            # 包内条目没有文件时不要抹掉本地已有文件:否则一次导入会把
+            # 本机可播放的 BGM、语音降级成空条目。
+            if not entry.files and local_entry.files:
+                continue
             ordered[positions[key]] = entry
         else:
             positions[key] = len(ordered)

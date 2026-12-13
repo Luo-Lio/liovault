@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from core.library.manifest import read_manifest
+from core.version import APP_VERSION, frozen_layout
 
 __all__ = ["build_diagnostics", "build_diagnostics_zip", "sanitize_text"]
 
@@ -127,14 +128,21 @@ def _sanitize_value(value: Any, library_root, home) -> Any:
     return value
 
 
-def _task_wire(task: Any) -> dict[str, Any]:
-    """从线上字典或 TaskRecord 提取诊断要求的六个任务字段。
+#: 任务错误在诊断包中的保留长度;批量导出失败能有数千条同类原因,
+#: 整段塞进诊断包既不可读又臃肿,只留头部并记全长。
+_ERROR_HEAD_CHARS = 2000
+_ERROR_FULL_CHARS = 4000
+
+
+def _task_wire(task: Any, task_logs: Any = None) -> dict[str, Any]:
+    """从线上字典或 TaskRecord 提取诊断用的任务字段。
 
     Args:
         task: 线上字典、带 ``to_wire`` 的任务记录或其它值。
+        task_logs: 可选 ``{任务 id: 日志行}`` 映射,命中时带任务日志尾巴。
 
     Returns:
-        dict[str, Any]: 只含诊断所需字段的任务快照。
+        dict[str, Any]: 含范围、进度、错误(过长截断)与日志尾巴的快照。
 
     复杂度:
         时间/空间 O(1),不计对象序列化成本。
@@ -143,13 +151,26 @@ def _task_wire(task: Any) -> dict[str, Any]:
         task = task.to_wire()
     if not isinstance(task, dict):
         return {}
+    error = task.get("error")
+    error_text = error if isinstance(error, str) else None
+    truncated = bool(error_text is not None and len(error_text) > _ERROR_FULL_CHARS)
+    log_tail: list[Any] = []
+    if isinstance(task_logs, dict):
+        raw_tail = task_logs.get(str(task.get("id"))) or []
+        if isinstance(raw_tail, (list, tuple)):
+            log_tail = list(raw_tail)
     return {
         "id": task.get("id"),
         "game": task.get("game"),
+        "scope": task.get("scope") or {},
         "state": task.get("state"),
-        "error": task.get("error"),
+        "progress": task.get("progress"),
+        "error": error_text[:_ERROR_HEAD_CHARS] if truncated else error,
+        "errorLength": len(error_text) if error_text is not None else 0,
+        "errorTruncated": truncated,
         "started_at": task.get("started_at", task.get("startedAt")),
         "ended_at": task.get("ended_at", task.get("endedAt")),
+        "logTail": log_tail,
     }
 
 
@@ -159,6 +180,7 @@ def build_diagnostics(
     settings=None,
     task_history=None,
     log_lines=None,
+    task_logs=None,
     now=None,
 ) -> dict:
     """汇总脱敏后的运行环境、库摘要、最近任务与最近日志。
@@ -168,6 +190,7 @@ def build_diagnostics(
         settings: 可选 ``Settings`` 实例或可 JSON 序列化映射。
         task_history: 可选任务历史序列或迭代器。
         log_lines: 可选日志行序列。
+        task_logs: 可选 ``{任务 id: 日志行}`` 映射,按 id 附到对应任务尾巴。
         now: 可选生成时间，便于调用方测试固定输出。
 
     Returns:
@@ -202,9 +225,9 @@ def build_diagnostics(
             ],
         }
 
-    tasks = [_task_wire(task) for task in (task_history or [])]
+    tasks = [_task_wire(task, task_logs) for task in (task_history or [])]
     tasks = [_sanitize_value(task, root, None) for task in tasks[-50:]]
-    logs = [sanitize_text(str(line), library_root=root) for line in (log_lines or [])[-300:]]
+    logs = [sanitize_text(str(line), library_root=root) for line in (log_lines or [])[-1000:]]
     try:
         home = Path.home()
     except (OSError, RuntimeError):
@@ -213,9 +236,14 @@ def build_diagnostics(
         "schema": 1,
         "generatedAt": generated_at,
         "app": {
+            "version": APP_VERSION,
             "python": platform.python_version(),
             "platform": platform.platform(),
             "frozen": bool(getattr(sys, "frozen", False)),
+            "layout": frozen_layout(),
+            "executableName": (
+                Path(sys.executable).name if frozen_layout() != "source" else None
+            ),
         },
         "settings": _sanitize_value(settings_doc, root, home),
         "library": library_doc,
@@ -231,6 +259,7 @@ def build_diagnostics_zip(
     settings=None,
     task_history=None,
     log_lines=None,
+    task_logs=None,
     now=None,
 ) -> bytes:
     """将诊断 JSON、脱敏日志与说明文本压入内存 zip 并返回字节。
@@ -253,6 +282,7 @@ def build_diagnostics_zip(
         settings=settings,
         task_history=task_history,
         log_lines=log_lines,
+        task_logs=task_logs,
         now=now,
     )
     buffer = BytesIO()
@@ -260,7 +290,9 @@ def build_diagnostics_zip(
     log_text = "\n".join(logs) + ("\n" if logs else "")
     readme = (
         "LioVault 诊断包\n\n"
-        "diagnostics.json 包含应用环境、资源库摘要、最近任务和日志行。\n"
+        "diagnostics.json 包含应用环境(含版本号与发行布局)、资源库摘要、最近任务"
+        "(含任务范围、进度、错误摘要与该任务的日志尾巴,错误过长时只留头部并记全长)"
+        "和日志行。\n"
         "日志内容经过脱敏；分享前请自行检查诊断数据。\n"
     )
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:

@@ -231,6 +231,14 @@ def test_library_arg_uses_supplied_settings_library_root(tmp_path):
     assert _library_arg(args, Settings(library_root=str(configured))) == configured
 
 
+def test_library_arg_tolerates_missing_library_attribute(tmp_path):
+    """index 等没有 --library 的子命令按设置回退,不再 AttributeError。"""
+    from host.settings import Settings
+
+    configured = tmp_path / "configured-lib"
+    assert _library_arg(SimpleNamespace(), Settings(library_root=str(configured))) == configured
+
+
 def test_serve_storage_flag_passes_root_to_prepare_storage(monkeypatch, tmp_path):
     """serve --storage 把显式根交给首次启动准备函数。"""
     from host.settings import Settings

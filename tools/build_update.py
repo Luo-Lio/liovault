@@ -408,6 +408,64 @@ def prepare_output(out: Path, force: bool) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
 
+def build_onedir_zip(folder: Path, output: Path) -> Path:
+    """把 onedir 程序文件夹打成 zip,文件夹内容直接位于 zip 根。
+
+    Args:
+        folder: PyInstaller onedir 产物文件夹,根目录恰好含一个 exe。
+        output: 输出 zip 路径。
+
+    Returns:
+        Path: 写好的 zip 路径。
+
+    Raises:
+        BuildError: 文件夹缺少唯一 exe、含符号链接或写盘失败。
+
+    复杂度:
+        时间 O(文件夹总字节数),空间 O(1)(流式写入)。
+    """
+    folder = folder.resolve()
+    exes = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".exe")
+    if len(exes) != 1:
+        raise BuildError(f"onedir 文件夹根目录必须恰好含一个 exe,实际 {len(exes)} 个: {folder}")
+    files: list[tuple[Path, Path]] = []
+    for current, dirs, names in os.walk(folder, followlinks=False):
+        current_path = Path(current)
+        for directory in dirs:
+            if (current_path / directory).is_symlink():
+                raise BuildError(f"onedir 文件夹不能含符号链接: {current_path / directory}")
+        for name in names:
+            path = current_path / name
+            if path.is_symlink():
+                raise BuildError(f"onedir 文件夹不能含符号链接: {path}")
+            files.append((path, path.relative_to(folder)))
+    files.sort(key=lambda item: item[1].as_posix())
+    output.parent.mkdir(parents=True, exist_ok=True)
+    partial = output.with_name(output.name + ".part")
+    try:
+        with zipfile.ZipFile(
+            partial, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+        ) as archive:
+            for path, relative in files:
+                name = relative.as_posix()
+                info = zipfile.ZipInfo(name, date_time=_ZIP_DATE)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = (0o100644 & 0xFFFF) << 16
+                if not name.isascii():
+                    info.flag_bits |= 0x800
+                with open(path, "rb") as source, archive.open(info, "w") as target:
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        target.write(chunk)
+        os.replace(partial, output)
+    except (OSError, zipfile.BadZipFile) as exc:
+        partial.unlink(missing_ok=True)
+        raise BuildError(f"写 onedir 程序包失败: {exc}") from exc
+    return output
+
+
 def build(
     *,
     version: str,
@@ -462,14 +520,18 @@ def build(
         written.append(source_zip)
     if exe is not None:
         exe = exe.resolve()
-        if not exe.is_file():
-            raise BuildError(f"找不到要发布的 exe: {exe}")
-        with open(exe, "rb") as stream:
-            if stream.read(2) != b"MZ":
-                raise BuildError(f"不是有效的 Windows 程序: {exe}")
-        frozen = out / f"liovault-{version}.exe"
-        if frozen.resolve() != exe:
-            shutil.copyfile(exe, frozen)
+        if exe.is_dir():
+            # onedir 文件夹:打成 zip 作为 frozen 资产,客户端解压后整目录替换。
+            frozen = build_onedir_zip(exe, out / f"liovault-{version}.zip")
+        elif exe.is_file():
+            with open(exe, "rb") as stream:
+                if stream.read(2) != b"MZ":
+                    raise BuildError(f"不是有效的 Windows 程序: {exe}")
+            frozen = out / f"liovault-{version}.exe"
+            if frozen.resolve() != exe:
+                shutil.copyfile(exe, frozen)
+        else:
+            raise BuildError(f"找不到要发布的 exe 或程序文件夹: {exe}")
         assets["frozen"] = asset_entry(frozen)
         written.append(frozen)
 
@@ -550,7 +612,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--published-at", default="", help="ISO 发布时间;缺省取当前 UTC 时间")
     parser.add_argument("--destructive", action="store_true", help="标记为破坏性更新")
     parser.add_argument("--min-version", default="", help="允许升级的最低当前版本")
-    parser.add_argument("--exe", default="", help="要一并发布的冻结 exe 路径")
+    parser.add_argument("--exe", default="", help="要一并发布的冻结程序路径(onefile exe 文件,或 onedir 程序文件夹,后者打成 zip)")
     parser.add_argument("--no-source", action="store_true", help="不生成源码包")
     parser.add_argument("--key", default=str(DEFAULT_KEY), help="Ed25519 构建私钥路径")
     parser.add_argument("--out", default="", help="输出目录;缺省为 local/updates/<version>")

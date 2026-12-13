@@ -86,7 +86,14 @@ def test_build_plugin_index_reads_default_release_status_file(tmp_path):
     _index_archive(tmp_path / "demo.zip", "demo", "1.0.0")
     _index_archive(tmp_path / "other.zip", "other", "1.0.0")
     (tmp_path / "release-status.json").write_text(
-        json.dumps({"demo": {"status": "paused", "note": "等待验收"}}),
+        json.dumps({
+            "demo": {"status": "paused", "note": "等待验收"},
+            "other": {
+                "status": "paused",
+                "text": "待发布",
+                "note": "正式发布前不可下载安装。",
+            },
+        }),
         encoding="utf-8",
     )
 
@@ -101,8 +108,9 @@ def test_build_plugin_index_reads_default_release_status_file(tmp_path):
 
     assert records["demo"]["status"] == "paused"
     assert records["demo"]["statusNote"] == "等待验收"
-    assert records["other"]["status"] == "released"
-    assert "statusNote" not in records["other"]
+    assert records["other"]["status"] == "paused"
+    assert records["other"]["statusText"] == "待发布"
+    assert records["other"]["statusNote"] == "正式发布前不可下载安装。"
 
 
 @pytest.mark.parametrize(
@@ -111,6 +119,8 @@ def test_build_plugin_index_reads_default_release_status_file(tmp_path):
         ({"missing": {"status": "paused"}}, "未选中的插件 id"),
         ({"demo": {"status": "pending"}}, "status 只能是 released 或 paused"),
         ({"demo": {"status": []}}, "status 只能是 released 或 paused"),
+        ({"demo": {"status": "paused", "text": "  "}}, "text 必须是非空字符串"),
+        ({"demo": {"status": "paused", "text": 1}}, "text 必须是非空字符串"),
         ({"demo": {"status": "paused", "note": "  "}}, "note 必须是非空字符串"),
         ({"demo": {"status": "paused", "note": 1}}, "note 必须是非空字符串"),
     ],
@@ -329,6 +339,66 @@ def test_build_plugin_rejects_missing_entry_module(tmp_path):
         build_plugin.build_package("demo", tmp_path / "out", publish_root=publish)
 
 
+def test_build_plugin_require_seed_rejects_missing_seed(tmp_path):
+    """正式发布构建要求目录快照，源目录没有 seed 时失败。"""
+    publish = tmp_path / "LioVault"
+    new_game_plugin.create_plugin(
+        publish,
+        "demo",
+        "演示游戏",
+        min_app_version="0.0.1",
+    )
+    with pytest.raises(build_plugin.BuildPluginError, match=r"seed/seed\.json"):
+        build_plugin.build_package(
+            "demo",
+            tmp_path / "out",
+            publish_root=publish,
+            require_seed=True,
+        )
+
+
+def test_build_plugin_require_seed_includes_seed_snapshot(tmp_path):
+    """源目录补上 seed/seed.json 后，包内出现 <id>/seed/seed.json。"""
+    publish = tmp_path / "LioVault"
+    new_game_plugin.create_plugin(
+        publish,
+        "demo",
+        "演示游戏",
+        min_app_version="0.0.1",
+    )
+    seed = publish / "games" / "demo" / "seed"
+    seed.mkdir(parents=True)
+    (seed / "seed.json").write_text('{"schema":1}', encoding="utf-8")
+
+    package = build_plugin.build_package(
+        "demo",
+        tmp_path / "out",
+        publish_root=publish,
+        require_seed=True,
+    )
+    with zipfile.ZipFile(package) as archive:
+        assert "demo/seed/seed.json" in archive.namelist()
+
+
+def test_seed_present_recognises_plugin_layouts(tmp_path):
+    """目录快照放在插件根或 Python 包目录内都算有。"""
+    root = tmp_path / "plugins" / "demo"
+    root.mkdir(parents=True)
+
+    assert verify_plugin.seed_present(root, "demo") is False
+
+    source_seed = root / "seed"
+    source_seed.mkdir()
+    (source_seed / "seed.json").write_text('{"schema":1}', encoding="utf-8")
+    assert verify_plugin.seed_present(root, "demo") is True
+
+    (source_seed / "seed.json").unlink()
+    package_seed = root / "demo" / "seed"
+    package_seed.mkdir(parents=True)
+    (package_seed / "seed.json").write_text('{"schema":1}', encoding="utf-8")
+    assert verify_plugin.seed_present(root, "demo") is True
+
+
 def test_verify_plugin_accepts_signed_package_and_directory(tmp_path, monkeypatch):
     """校验工具对签名包与安装目录给出一致结论。"""
     private, public = _key_pair()
@@ -352,12 +422,14 @@ def test_verify_plugin_accepts_signed_package_and_directory(tmp_path, monkeypatc
     package_result = verify_plugin._verify_package(package)
     assert package_result["signature"] == "signed"
     assert package_result["path"] == str(package)
+    assert package_result["seed"] is False
     result = verify_plugin._verify_directory(plugins_root / "demo", allow_unsigned=False)
     assert result == {
         "id": "demo",
         "version": "0.1.0",
         "signature": "signed",
         "viewer": "viewer",
+        "seed": False,
     }
 
 

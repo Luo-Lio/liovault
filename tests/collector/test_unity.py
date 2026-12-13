@@ -1,7 +1,12 @@
 # tests/collector/test_unity.py
+import sys
+import types
+
 import pytest
 
+import collector.unity as unity_mod
 from collector.unity import (
+    ensure_unity_export_importable,
     export_entries,
     looks_like_audio,
     looks_like_ogg,
@@ -128,3 +133,52 @@ def test_valid_ogg_audio_bytes_still_pass():
     r = export_entries(b"", [{"key": "a/b.ogg", "role": "audio", "section": "x"}],
                        objects_reader=lambda raw: ({}, {"b": _OggAudio()}, []))
     assert r.failures == [] and len(r.files) == 1
+
+def test_fmod_guard_keeps_real_module(monkeypatch):
+    """真实 fmod_toolkit 已加载时守卫什么都不做,不替换模块。"""
+    fake_real = types.ModuleType("fmod_toolkit")
+    monkeypatch.setattr(unity_mod, "_fmod_guard_done", False)
+    monkeypatch.setitem(sys.modules, "fmod_toolkit", fake_real)
+    ensure_unity_export_importable()
+    assert sys.modules["fmod_toolkit"] is fake_real
+
+def test_texture_export_survives_broken_fmod_import(monkeypatch):
+    """fmod.dll 加载失败时纹理不该陪葬,只有真需要 FMOD 的音频条目失败。
+
+    假纹理的 image 属性模拟 UnityPy 的链路:取图先导入 fmod_toolkit
+    (等价于 UnityPy.export 初始化时导入 AudioClipConverter)。守卫应
+    在导出前装好占位模块让纹理照常落地;FSB 音频调用占位解码入口时
+    只坏自己这一条。
+    """
+    class _FakeImage:
+        def save(self, fp, format=None):
+            fp.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8)
+
+    class _TextureViaExport:
+        @property
+        def image(self):
+            import fmod_toolkit  # noqa: F401 - 模拟 UnityPy.export 顶层导入
+
+            return _FakeImage()
+
+    class _FsbAudio:
+        m_Name = "c"
+
+        @property
+        def samples(self):
+            import fmod_toolkit
+
+            return fmod_toolkit.raw_to_wav(b"FSB5" + b"\x00" * 8, "c", 1, 44100)
+
+    monkeypatch.setattr(unity_mod, "_fmod_guard_done", False)
+    monkeypatch.setitem(sys.modules, "fmod_toolkit", None)
+    r = export_entries(
+        b"",
+        [
+            {"key": "a/b.png", "role": "texture", "section": "x"},
+            {"key": "a/c.fsb", "role": "audio", "section": "x"},
+        ],
+        objects_reader=lambda raw: ({"b": _TextureViaExport()}, {"c": _FsbAudio()}, []),
+    )
+    assert len(r.files) == 1 and r.files[0][0] == "a/b.png"
+    assert r.failures and "a/c.fsb" in r.failures[0] and "FMOD" in r.failures[0]

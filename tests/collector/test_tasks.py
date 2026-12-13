@@ -252,6 +252,31 @@ def test_pending_task_cancel_skips_runner():
     assert started == ["a"]
 
 
+def test_user_task_preempts_background_task_same_game():
+    """用户任务提交时取消同游戏后台任务,不再被长更新压在 pending。"""
+    started = []
+    background_cancelled = threading.Event()
+
+    def runner(payload, on_progress, should_cancel):
+        group = payload["groups"][0]
+        started.append(group)
+        if group == "auto":
+            while not should_cancel():
+                time.sleep(0.01)
+            background_cancelled.set()
+            raise Cancelled()
+        return "g0001"
+
+    mgr = TaskManager(runner)
+    auto = mgr.start({"game": "tskx", "groups": ["auto"]}, background=True)
+    wait_until(lambda: mgr.get(auto).state is TaskState.RUNNING)
+    user = mgr.start({"game": "tskx", "groups": ["user"]})
+    wait_until(lambda: mgr.get(user).state is TaskState.DONE)
+    wait_until(lambda: mgr.get(auto).state is TaskState.CANCELLED)
+    assert background_cancelled.is_set()
+    assert started == ["auto", "user"]
+
+
 def test_different_games_run_without_queueing_each_other():
     """排队只限同一游戏;不同游戏仍可同时进入 running。"""
     release = threading.Event()

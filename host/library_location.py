@@ -9,8 +9,11 @@
   成功后通过注入的 ``switch_root`` 回调做**活切换**(同一端口继续服务新库);
 - :meth:`start_adopt` 接管一个已有库目录:只校验并切换,不复制、不读取该目录
   里的设置、任务或凭证;
+- :meth:`start_storage_migrate` 复制存储根下的数据,成功后只写入重启生效的
+  设置,当前进程继续使用旧根;
 - 迁移/接管登记后先冻结任务队列:有活动任务时直接 409,期间新建任务返回
-  ``TaskBlocked``;切换完成或失败后解冻;
+  ``TaskBlocked``;库迁移/接管结束或存储根迁移失败后解冻;
+- 存储根迁移成功后保持冻结,等待程序重启;
 - 同一时刻只允许一个迁移/接管任务,状态由 :meth:`job` 查询;取消与清理不做。
 
 路径与复制规则(全部 fail-closed):
@@ -40,6 +43,7 @@ from core.library.manifest import MANIFEST_NAME, read_manifest
 from core.library.schema import IncompatibleLibrary
 from core.timeutil import utc_now as _utc_now
 from host.apps import free_bytes
+from host.first_run import LegacyData, migrate_legacy
 from host.logs import get_logger
 
 #: 迁移要求目标额外留出的余量(清单、临时文件与写放大)。
@@ -280,6 +284,9 @@ class LibraryLocationService:
         current_root: ``() -> Path``,每次调用读当前运行中的库根。
         switch_root: ``(Path) -> None``,把一个已完成/已验证的库切换为运行库;
             由 :class:`host.launcher.Launcher` 提供,负责同端口活切换与写设置。
+        current_storage_root: ``() -> Path``;未提供时存储根迁移不可用。
+        save_storage_migration: ``(Path, Path | None) -> None``;只写入目标存储根
+            与可选的新库根设置,不切换当前进程路径。
         tasks_provider: ``() -> TaskManager | None``,返回当前运行中的任务管理器;
             用于检查活动任务与迁移期间冻结新任务。
         size_ttl: 库占用缓存秒数;``0`` 表示每次都重新统计(仅测试用)。
@@ -290,6 +297,8 @@ class LibraryLocationService:
         *,
         current_root: Callable[[], Path],
         switch_root: Callable[[Path], None],
+        current_storage_root: Callable[[], Path] | None = None,
+        save_storage_migration: Callable[[Path, Path | None], None] | None = None,
         tasks_provider: Callable[[], Any] | None = None,
         size_ttl: float = SIZE_TTL_SECONDS,
     ) -> None:
@@ -298,6 +307,8 @@ class LibraryLocationService:
         Args:
             current_root: 见类 docstring。
             switch_root: 见类 docstring。
+            current_storage_root: 见类 docstring。
+            save_storage_migration: 见类 docstring。
             tasks_provider: 见类 docstring。
             size_ttl: 占用缓存秒数。
 
@@ -306,6 +317,8 @@ class LibraryLocationService:
         """
         self._current_root = current_root
         self._switch_root = switch_root
+        self._current_storage_root = current_storage_root
+        self._save_storage_migration = save_storage_migration
         self._tasks_provider = tasks_provider
         self._tasks_lock = threading.Lock()
         self._blocked_tasks: Any = None
@@ -315,6 +328,7 @@ class LibraryLocationService:
         self._size_lock = threading.Lock()
         self._size_scan_lock = threading.Lock()
         self._size_cache: tuple[str, float, int] | None = None
+        self._storage_size_cache: tuple[str, str, float, int] | None = None
 
     # --- 查询 -----------------------------------------------------------------
 
@@ -322,8 +336,8 @@ class LibraryLocationService:
         """返回当前库位置、占用、可用空间与可写状态。
 
         Returns:
-            dict: ``{"path","exists","libraryBytes","freeBytes","writable",
-            "isLibrary","libraryId"}``;库不存在时 ``libraryBytes`` 为 0。
+            dict: 当前库和存储根的位置、占用、可用空间与状态;库不存在时
+            ``libraryBytes`` 为 0。
 
         复杂度:
             时间 O(首次遍历的文件数;命中缓存后 O(1)),空间 O(1)。
@@ -342,10 +356,23 @@ class LibraryLocationService:
                 mark = read_library(root)
             except (OSError, ValueError, LibraryMarkError, IncompatibleLibrary):
                 mark = None
+        storage_root = (
+            Path(self._current_storage_root())
+            if self._current_storage_root is not None
+            else None
+        )
+        storage_bytes = 0
+        if storage_root is not None:
+            try:
+                storage_bytes = self.storage_bytes()
+            except (OSError, LibraryLocationError):
+                storage_bytes = 0
         return {
             "path": str(root),
             "exists": exists,
             "libraryBytes": library_bytes,
+            "storageRoot": str(storage_root) if storage_root is not None else None,
+            "storageBytes": storage_bytes,
             "freeBytes": free_bytes(root),
             "writable": bool(exists and os.access(root, os.W_OK)),
             "isLibrary": bool(
@@ -353,6 +380,63 @@ class LibraryLocationService:
             ),
             "libraryId": mark.library_id if mark is not None else None,
         }
+
+    def storage_bytes(self, *, refresh: bool = False) -> int:
+        """统计将随存储根迁移的目录占用,进程内缓存。"""
+        if self._current_storage_root is None:
+            return 0
+        storage = Path(self._current_storage_root())
+        library = Path(self._current_root())
+        library_in_storage = self._library_is_in_storage(storage, library)
+        storage_key = _normalized(storage)
+        library_key = _normalized(library) if library_in_storage else ""
+        now = time.monotonic()
+        with self._size_lock:
+            cached = self._storage_size_cache
+        if (
+            not refresh
+            and cached is not None
+            and cached[0] == storage_key
+            and cached[1] == library_key
+            and now - cached[2] <= self._size_ttl
+        ):
+            return cached[3]
+
+        with self._size_scan_lock:
+            with self._size_lock:
+                cached = self._storage_size_cache
+            if (
+                not refresh
+                and cached is not None
+                and cached[0] == storage_key
+                and cached[1] == library_key
+                and time.monotonic() - cached[2] <= self._size_ttl
+            ):
+                return cached[3]
+            roots = [storage / name for name in ("data", "plugins", "updates")]
+            if library_in_storage:
+                roots.append(library)
+            total = 0
+            for root in roots:
+                if root.is_dir():
+                    files, _directories = _scan_tree(root, on_reparse="skip")
+                    total += sum(files.values())
+            with self._size_lock:
+                self._storage_size_cache = (
+                    storage_key,
+                    library_key,
+                    time.monotonic(),
+                    total,
+            )
+            return total
+
+    @staticmethod
+    def _library_is_in_storage(storage: Path, library: Path) -> bool:
+        storage_norm = _normalized(storage)
+        library_norm = _normalized(library)
+        return library_norm != storage_norm and _same_or_within(
+            storage_norm, library_norm
+        )
 
     def library_bytes(self, *, refresh: bool = False) -> int:
         """统计当前库普通文件的总字节数(不跟随链接,进程内缓存)。
@@ -479,6 +563,63 @@ class LibraryLocationService:
         ).start()
         return snapshot
 
+    def start_storage_migrate(self, target: object) -> dict[str, Any]:
+        """复制当前存储根的数据到新位置,成功后要求重启生效。"""
+        if (
+            self._current_storage_root is None
+            or self._save_storage_migration is None
+        ):
+            raise LibraryLocationError(503, "本实例未装配存储根迁移能力")
+        self._ensure_idle()
+        source = Path(self._current_storage_root())
+        current_library = Path(self._current_root())
+        library_is_pinned = self._library_is_in_storage(source, current_library)
+        legacy = self._storage_migration_data(source, current_library)
+        names = [name for name, _path in legacy.sources]
+        if legacy.library is not None:
+            names.append("library-root")
+        destination = self._validate_storage_target(target, source, names)
+
+        source_bytes = 0
+        source_files = 0
+        roots = ([legacy.library] if legacy.library is not None else []) + [
+            path for _name, path in legacy.sources
+        ]
+        for root in roots:
+            files, _directories = _scan_tree(root, on_reparse="fail")
+            source_bytes += sum(files.values())
+            source_files += len(files)
+        free = self._free_bytes_at(destination)
+        required = source_bytes + HEADROOM_BYTES
+        if free < required:
+            raise LibraryLocationError(
+                507,
+                f"空间不足:迁移需要约 {_format_bytes(required)},"
+                f"目标可用 {_format_bytes(free)}",
+            )
+
+        self._begin_job(
+            "storage-migrate",
+            source,
+            destination,
+            block_reason="存储根迁移进行中,暂不能开始新的下载任务",
+        )
+        self._update_job(
+            totalBytes=source_bytes,
+            totalFiles=source_files,
+            copiedBytes=0,
+            copiedFiles=0,
+        )
+        new_library = destination / "library-root" if library_is_pinned else None
+        snapshot = self.job()
+        threading.Thread(
+            target=self._run_storage_migrate,
+            args=(legacy, destination, new_library),
+            name="storage-root-migrate",
+            daemon=True,
+        ).start()
+        return snapshot
+
     def open_location(self) -> None:
         """在系统资源管理器里打开当前库目录。
 
@@ -545,7 +686,14 @@ class LibraryLocationService:
         if state in ACTIVE_JOB_STATES:
             raise LibraryLocationError(409, "已有存储迁移或接管任务在进行")
 
-    def _begin_job(self, kind: str, source: Path, target: Path) -> dict[str, Any]:
+    def _begin_job(
+        self,
+        kind: str,
+        source: Path,
+        target: Path,
+        *,
+        block_reason: str = "库迁移或接管进行中,暂不能开始新的下载任务",
+    ) -> dict[str, Any]:
         """登记新任务、冻结任务队列,并确认没有活动下载任务。
 
         先登记再冻结:HTTP 线程上冻结返回后,``TaskManager.start`` 的登记路径
@@ -578,7 +726,7 @@ class LibraryLocationService:
                 "startedAt": _utc_now(),
             }
             snapshot = dict(self._job)
-        self._set_tasks_blocked("库迁移或接管进行中,暂不能开始新的下载任务")
+        self._set_tasks_blocked(block_reason)
         try:
             active = self._has_active_tasks()
         except BaseException as exc:
@@ -655,12 +803,21 @@ class LibraryLocationService:
         with self._job_lock:
             self._job = {**self._job, **changes}
 
-    def _finish_job(self, state: str, error: str | None = None) -> None:
-        """把任务置为终态,并解冻任务队列。
+    def _finish_job(
+        self,
+        state: str,
+        error: str | None = None,
+        *,
+        restart_required: bool = False,
+        unblock_tasks: bool = True,
+    ) -> None:
+        """把任务置为终态,按调用方要求保留或解冻任务队列。
 
         Args:
             state: ``done`` 或 ``failed``。
             error: 失败原因;成功为 ``None``。
+            restart_required: 成功后是否要求重启生效。
+            unblock_tasks: 是否清除任务队列冻结状态。
 
         Returns:
             None
@@ -674,9 +831,10 @@ class LibraryLocationService:
                 "state": state,
                 "error": error,
                 "finishedAt": _utc_now(),
-                "restartRequired": False,
+                "restartRequired": restart_required,
             }
-        self._set_tasks_blocked(None)
+        if unblock_tasks:
+            self._set_tasks_blocked(None)
 
     # --- 内部:校验 -----------------------------------------------------------
 
@@ -725,6 +883,85 @@ class LibraryLocationService:
             raise LibraryLocationError(400, f"目标父目录不可写: {parent}")
         if target.exists() and not os.access(target, os.W_OK):
             raise LibraryLocationError(400, f"目标目录不可写: {target}")
+        return target
+
+    def _storage_migration_data(
+        self, storage_root: Path, library_root: Path
+    ) -> LegacyData:
+        """为存储根迁移构造只含可迁移目录的旧数据快照。"""
+        if os.path.lexists(storage_root) and (
+            _is_reparse_point(storage_root) or not storage_root.is_dir()
+        ):
+            raise LibraryLocationError(400, f"当前存储根不是普通目录: {storage_root}")
+
+        library: Path | None = None
+        if self._library_is_in_storage(storage_root, library_root) and os.path.lexists(
+            library_root
+        ):
+            if _is_reparse_point(library_root) or not library_root.is_dir():
+                raise LibraryLocationError(400, f"当前库目录不是普通目录: {library_root}")
+            library = library_root
+
+        sources: list[tuple[str, Path]] = []
+        for name in ("data", "plugins", "updates"):
+            source = storage_root / name
+            if not os.path.lexists(source):
+                continue
+            if _is_reparse_point(source) or not source.is_dir():
+                raise LibraryLocationError(400, f"存储目录不是普通目录: {source}")
+            sources.append((name, source))
+        return LegacyData(library=library, data_root=storage_root, sources=tuple(sources))
+
+    def _validate_storage_target(
+        self, raw: object, source: Path, child_names: list[str]
+    ) -> Path:
+        """校验存储根目标及所有将写入的顶层目录。"""
+        target = _parse_local_path(raw, "target")
+        source_norm = _normalized(source)
+        target_norm = _normalized(target)
+        if _same_or_within(source_norm, target_norm) or _same_or_within(
+            target_norm, source_norm
+        ):
+            raise LibraryLocationError(400, "目标不能与当前存储根互相包含")
+        if _is_reparse_point(source):
+            raise LibraryLocationError(400, f"当前存储根是链接或 reparse point: {source}")
+        if _is_reparse_point(target):
+            raise LibraryLocationError(400, f"目标路径是链接或 reparse point: {target}")
+
+        parent = target.parent
+        if not parent.is_dir():
+            raise LibraryLocationError(400, f"目标父目录不存在: {parent}")
+        if _is_reparse_point(parent):
+            raise LibraryLocationError(400, f"目标父目录是链接或 reparse point: {parent}")
+        if not os.access(parent, os.W_OK):
+            raise LibraryLocationError(400, f"目标父目录不可写: {parent}")
+
+        if target.exists():
+            if not target.is_dir():
+                raise LibraryLocationError(400, f"目标不是目录: {target}")
+            if not os.access(target, os.W_OK):
+                raise LibraryLocationError(400, f"目标目录不可写: {target}")
+            allowed = set(child_names)
+            try:
+                entries = list(os.scandir(target))
+            except OSError as exc:
+                raise LibraryLocationError(400, f"无法读取目标目录: {exc}") from exc
+            for entry in entries:
+                child = Path(entry.path)
+                if entry.name not in allowed:
+                    raise LibraryLocationError(400, "目标目录必须为空或只包含将迁移的空子目录")
+                if _is_reparse_point(child):
+                    raise LibraryLocationError(
+                        400, f"目标子目录是链接或 reparse point: {child}"
+                    )
+                if not child.is_dir():
+                    raise LibraryLocationError(400, f"目标子目录不是目录: {child}")
+                try:
+                    non_empty = next(iter(os.scandir(child)), None) is not None
+                except OSError as exc:
+                    raise LibraryLocationError(400, f"无法读取目标子目录: {exc}") from exc
+                if non_empty:
+                    raise LibraryLocationError(400, f"目标子目录必须为空: {child}")
         return target
 
     def _validate_adopt_path(self, raw: object, source: Path) -> Path:
@@ -788,6 +1025,44 @@ class LibraryLocationService:
             raise LibraryLocationError(400, f"无法读取目标磁盘剩余空间: {exc}") from exc
 
     # --- 内部:后台执行 -------------------------------------------------------
+
+    def _run_storage_migrate(
+        self,
+        legacy: LegacyData,
+        target: Path,
+        new_library_root: Path | None,
+    ) -> None:
+        """调用首次启动迁移器复制并校验,只写设置,不切换当前进程根。"""
+        try:
+            def progress(
+                copied_bytes: int,
+                total_bytes: int,
+                copied_files: int,
+                total_files: int,
+            ) -> None:
+                self._update_job(
+                    copiedBytes=copied_bytes,
+                    totalBytes=total_bytes,
+                    copiedFiles=copied_files,
+                    totalFiles=total_files,
+                )
+
+            migrate_legacy(legacy, target, progress=progress)
+            target.mkdir(parents=True, exist_ok=True)
+            self._update_job(state="verifying")
+            self._set_tasks_blocked(
+                "存储根迁移已完成,请重启程序后生效;暂不能开始新的下载任务"
+            )
+            save_migration = self._save_storage_migration
+            if save_migration is None:
+                raise LibraryLocationError(503, "本实例未装配存储根迁移设置回调")
+            save_migration(target, new_library_root)
+            self._finish_job("done", restart_required=True, unblock_tasks=False)
+            get_logger("host").info("存储根迁移完成,重启后生效: %s -> %s", legacy.data_root, target)
+        except BaseException as exc:
+            error = str(exc).strip() or type(exc).__name__
+            self._finish_job("failed", error=error)
+            get_logger("host").warning("存储根迁移失败: %s", error)
 
     def _run_migrate(self, source: Path, target: Path) -> None:
         """后台迁移:全量扫描 → 复制 → 校验 → 活切换。

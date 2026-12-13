@@ -148,6 +148,7 @@ class LibraryHost:
         task_history: list | None = None,
         log_reader=None,
         library_location=None,
+        repair=None,
         plugins=None,
         plugin_repository=None,
         download_index_path: Callable[[str], Path] | None = None,
@@ -191,6 +192,8 @@ class LibraryHost:
                 ``None`` 时 ``/api/logs/tail`` 返回空列表)。
             library_location: 存储位置服务(:class:`~host.library_location.
                 LibraryLocationService`);``None`` = 不开放 ``/api/library/*``。
+            repair: 安全修复服务(:class:`~host.repair.RepairService`);
+                ``None`` = 未装配 ``/api/repair/*``。
             plugins: 可选的插件管理器;用于注册表、应用列表与插件页面路由。
             download_index_path: 某游戏的官方下载清单缓存路径;省略时用
                 :func:`core.paths.default_index_path`。插件快照发布时用它补齐
@@ -232,6 +235,7 @@ class LibraryHost:
         self.task_history = list(task_history) if task_history else []
         self.log_reader = log_reader
         self.library_location = library_location
+        self.repair = repair
         self.plugins = plugins
         self.plugin_repository = plugin_repository
         self.plugin_install_jobs = PluginInstallJobs()

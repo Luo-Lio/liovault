@@ -1976,6 +1976,8 @@ a.update-btn-row { text-decoration: none; }
 .dialog-note.is-error { color: var(--danger); }
 
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: var(--sp-6); }
+#uninstallScrim { z-index: 76; }
+#uninstallDialog { z-index: 77; overscroll-behavior: contain; }
 
 /* ---------- 首次免责声明 ---------- */
 /* 设置抽屉在 body.home-page .modal 规则下是 75，免责声明必须压在它上面。 */
@@ -3706,6 +3708,8 @@ body.home-page .setting-help {
 }
 body.home-page .setting-inline { display: flex; align-items: center; gap: 8px; flex: none; }
 body.home-page .setting-code { font-size: 12px; color: var(--fg-muted); overflow-wrap: anywhere; }
+body.home-page .storage-uninstall-controls { min-width: 0; }
+body.home-page .storage-uninstall-controls .select { min-width: 160px; }
 
 body.home-page .switch {
   position: relative;
@@ -3842,6 +3846,20 @@ body.home-page .path-box {
   border-radius: 8px;
   background: var(--bg-elev);
 }
+body.home-page .path-box-root {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+}
+body.home-page .path-box-root .path-label,
+body.home-page .path-box-root .path-value,
+body.home-page .path-box-root .path-meta { grid-column: 1; }
+body.home-page .path-box-root .path-root-action {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  justify-self: end;
+}
 body.home-page .path-label { color: var(--fg-dim); font-size: 11px; letter-spacing: .08em; }
 body.home-page .path-value {
   display: block;
@@ -3860,6 +3878,81 @@ body.home-page .settings-note {
 }
 body.home-page .settings-note.is-error { color: var(--danger); }
 body.home-page .settings-note.is-ok { color: var(--seg-2); }
+
+@media (max-width: 520px) {
+  body.home-page .path-box-root { grid-template-columns: minmax(0, 1fr); }
+  body.home-page .path-box-root .path-root-action {
+    grid-column: 1;
+    grid-row: auto;
+    justify-self: start;
+    margin-top: 8px;
+  }
+}
+
+body.home-page .repair-section {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 4px;
+  padding: 14px 0 12px;
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+}
+body.home-page .repair-section [hidden] { display: none; }
+body.home-page .repair-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 20px;
+  flex-wrap: wrap;
+}
+body.home-page .repair-copy { display: grid; gap: 4px; min-width: 0; }
+body.home-page .repair-copy h4 { margin: 0; font-size: 13.5px; font-weight: 600; }
+body.home-page .repair-copy p {
+  max-width: 72ch;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+body.home-page .repair-controls { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
+body.home-page .repair-controls .btn { min-height: 36px; padding-inline: 12px; font-size: 12.5px; }
+body.home-page .repair-local-note,
+body.home-page .repair-status,
+body.home-page .repair-error,
+body.home-page .repair-restart {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--line-strong);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+body.home-page .repair-status[data-state="checking"],
+body.home-page .repair-status[data-state="running"] { border-left-color: var(--accent); color: var(--accent); }
+body.home-page .repair-status[data-state="issue"] { border-left-color: var(--accent); }
+body.home-page .repair-status[data-state="ok"] { border-left-color: var(--seg-2); }
+body.home-page .repair-error { border-left-color: var(--danger); color: var(--danger); }
+body.home-page .repair-restart { border-left-color: var(--accent); color: var(--accent); }
+body.home-page .repair-diagnostic,
+body.home-page .repair-output { display: grid; gap: 7px; min-width: 0; }
+body.home-page .repair-output > div { display: grid; gap: 7px; }
+body.home-page .repair-diagnostic h5,
+body.home-page .repair-output h5 { margin: 0; font-size: 12.5px; font-weight: 600; }
+body.home-page .repair-output h6 { margin: 0; color: var(--fg-dim); font-size: 11.5px; font-weight: 550; }
+body.home-page .repair-list { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+body.home-page .repair-list li {
+  min-width: 0;
+  padding: 7px 9px;
+  border-left: 2px solid var(--line-strong);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+body.home-page .repair-list.is-problem li { border-left-color: var(--accent); }
 
 /* ---------- 设置：插件 ---------- */
 body.home-page .plugin-toolbar { align-items: center; }
@@ -3933,6 +4026,13 @@ body.home-page .plugin-list[aria-busy="true"] { cursor: progress; }
   body.home-page .plugin-toolbar-actions .btn,
   body.home-page .plugin-item .btn { min-height: 44px; }
   body.home-page .plugin-remote-pick select { min-height: 44px; }
+  body.home-page .repair-controls .btn { min-height: 44px; }
+}
+
+@media (max-width: 520px) {
+  body.home-page .repair-head { align-items: stretch; }
+  body.home-page .repair-controls { width: 100%; }
+  body.home-page .repair-controls .btn { flex: 1 1 auto; white-space: normal; }
 }
 
 /* 添加游戏 */
@@ -4184,7 +4284,8 @@ body.home-page .toast { z-index: 90; }
   body.home-page .brand-mark { width: 32px; height: 32px; }
   body.home-page .brand-text { display: grid; }
   body.home-page .brand-name { font-size: 15px; }
-  body.home-page .side-head-game { display: none !important; }
+  /* 只在非游戏路由收起步栏;游戏页要保留返回、游戏名与切换游戏入口。 */
+  html:not([data-route="game"]) body.home-page .side-head-game { display: none !important; }
   body.home-page .side-nav { flex-direction: row; gap: 2px; width: auto; margin-left: auto; }
   body.home-page .nav-item {
     flex-direction: row;
@@ -4273,6 +4374,10 @@ body.home-page .toast { z-index: 90; }
   }
   body.home-page .settings-nav button { flex: 0 0 auto; gap: 6px; min-height: 36px; padding: 8px; font-size: 13px; }
   body.home-page .settings-content { flex: 1 1 auto; padding: 16px; }
+  body.home-page .storage-uninstall-row { align-items: stretch; flex-direction: column; gap: 10px; }
+  body.home-page .storage-uninstall-controls { width: 100%; }
+  body.home-page .storage-uninstall-controls .select { min-width: 0; flex: 1 1 auto; }
+  body.home-page .storage-uninstall-controls .btn { min-height: 44px; white-space: nowrap; }
   body.home-page .conn-grid { grid-template-columns: 1fr; }
   body.home-page .plugin-toolbar { align-items: flex-start; flex-direction: column; gap: 10px; }
   body.home-page .plugin-toolbar-actions { width: 100%; }

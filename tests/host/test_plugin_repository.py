@@ -78,6 +78,18 @@ def test_parse_plugin_index_validates_and_marks_compatibility():
     assert paused["status"] == "paused"
     assert paused["statusNote"] == "等待验收"
 
+    labelled = parse_plugin_index(
+        _index(_entry(
+            status="paused",
+            statusText="待发布",
+            statusNote="正式发布前不可下载安装。",
+        )),
+        app_version=APP_VERSION,
+    )[0]
+    assert labelled["status"] == "paused"
+    assert labelled["statusText"] == "待发布"
+    assert labelled["statusNote"] == "正式发布前不可下载安装。"
+
 
 @pytest.mark.parametrize(
     "document,match",
@@ -97,6 +109,8 @@ def test_parse_plugin_index_validates_and_marks_compatibility():
         (_index(_entry(notes=4)), "notes 必须是字符串"),
         (_index(_entry(status="pending")), "status 只能是 released 或 paused"),
         (_index(_entry(status=[])), "status 只能是 released 或 paused"),
+        (_index(_entry(statusText="")), "statusText 必须是非空字符串"),
+        (_index(_entry(statusText=4)), "statusText 必须是非空字符串"),
         (_index(_entry(statusNote="")), "statusNote 必须是非空字符串"),
         (_index(_entry(statusNote=4)), "statusNote 必须是非空字符串"),
     ],
@@ -357,10 +371,22 @@ def test_repository_install_checks_hash_size_download_and_compatibility(tmp_path
     paused = PluginRepository(
         "https://example.test/plugins.json",
         fetch_json=lambda _url: _index(entry_for(status="paused")),
-        download=lambda *_args: pytest.fail("暂停发布的插件不得开始下载"),
+        download=lambda *_args: pytest.fail("不可下载的插件不得开始下载"),
     )
-    with pytest.raises(PluginRepositoryError, match="当前暂停发布，暂不可安装"):
+    with pytest.raises(PluginRepositoryError, match="当前暂不可安装"):
         paused.install(manager, "demo", "1.2.3")
+
+    labelled = PluginRepository(
+        "https://example.test/plugins.json",
+        fetch_json=lambda _url: _index(entry_for(
+            status="paused",
+            statusText="待发布",
+            statusNote="正式发布前不可下载安装。",
+        )),
+        download=lambda *_args: pytest.fail("不可下载的插件不得开始下载"),
+    )
+    with pytest.raises(PluginRepositoryError, match="暂不可安装：正式发布前不可下载安装"):
+        labelled.install(manager, "demo", "1.2.3")
 
 
 def test_repository_install_can_pin_old_version_and_refuses_yanked(

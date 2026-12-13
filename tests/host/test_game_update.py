@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from core.game_update_contract import UpdateMode, base_item
 from core.library import manifest, schema
 from host import game_update
 
@@ -118,6 +119,41 @@ class _Tasks:
         return "task-update-1"
 
 
+class _RecordTasks:
+    """记录 payload 与 background 标记的任务队列替身。"""
+
+    def __init__(self):
+        self.started: list[tuple[dict, bool]] = []
+
+    def list(self):
+        return []
+
+    def start(self, payload, *, background=False):
+        self.started.append((payload, background))
+        return "task-light-1"
+
+
+class _StubProvider:
+    """固定返回 available 的更新 provider 替身。"""
+
+    modes = (
+        UpdateMode(id="light", label="基础资料", description="刷新总览"),
+        UpdateMode(id="full", label="完整资源", description="全量更新"),
+    )
+    uses_manifest = True
+    manifest_rules_version = 1
+
+    def __init__(self):
+        self.light_payload = {"prefixes": ["Assets/AssetBundles/Sprites/Chara/"]}
+
+    def check(self, ctx):
+        return base_item(
+            ctx.game, ctx.name, True, "available", ctx.checked_at,
+            current_version="v1", latest_version="v2",
+            title="有更新", applyable=True,
+        )
+
+
 def _center(tmp_path, games, *, installed=None, tasks=None, metadata=False, **kwargs):
     games_root = tmp_path / "games"
     games_root.mkdir(exist_ok=True)
@@ -170,25 +206,70 @@ def test_check_rejects_game_without_checker(tmp_path):
     assert item["reason"] == "该游戏暂不支持通用更新"
 
 
-def test_check_treats_metadata_snapshot_as_not_installed(tmp_path, monkeypatch):
-    """目录快照不算已安装：更新中心给下载入口，apply 拒绝当更新跑。"""
-    monkeypatch.setattr(game_update, "load_update_providers", lambda *a, **k: {})
+def _stub_metadata_center(tmp_path, monkeypatch, *, tasks=None):
+    """装好只有目录快照的 tskx 与替身 provider/清单版本读取，返回更新中心。"""
+    monkeypatch.setattr(
+        game_update, "load_update_providers",
+        lambda *a, **k: {"tskx": _StubProvider()},
+    )
+    monkeypatch.setattr(
+        game_update.update_checks, "_download_manifest_version", lambda game: ""
+    )
+    monkeypatch.setattr(
+        game_update.update_checks, "_download_manifest_rules_version",
+        lambda game: None,
+    )
     center, _, _ = _center(
         tmp_path,
         {"tskx": "星骑士"},
         installed={"tskx": ("g0001", "v1")},
         metadata=True,
+        tasks=tasks if tasks is not None else _RecordTasks(),
     )
+    return center
+
+
+def test_check_metadata_snapshot_checks_official_version(tmp_path, monkeypatch):
+    """只有快照时仍检查官方版本；installed 保持 False，清单入口照常给出。"""
+    center = _stub_metadata_center(tmp_path, monkeypatch)
 
     item = center.check(force=True)["games"][0]
 
+    assert item["state"] == "available"
+    assert item["applyable"] is True
     assert item["installed"] is False
-    assert item["state"] == "not-installed"
-    assert "目录快照" in item["reason"]
-    with pytest.raises(game_update.GameUpdateError) as exc:
-        center.apply("tskx")
-    assert exc.value.status == 409
-    assert "目录快照" in str(exc.value)
+    assert item["manifestStale"] is True
+    assert item["canRefreshManifest"] is True
+    assert item["rollbackAvailable"] is False
+
+
+def test_apply_light_allowed_on_metadata_snapshot(tmp_path, monkeypatch):
+    """快照状态可直接跑基础资料更新，不再要求先下载完整资源。"""
+    tasks = _RecordTasks()
+    center = _stub_metadata_center(tmp_path, monkeypatch, tasks=tasks)
+
+    task_id = center.apply("tskx", "light")
+
+    assert task_id == "task-light-1"
+    payload, background = tasks.started[0]
+    assert payload["action"] == "update"
+    assert payload["update_mode"] == "light"
+    assert "Assets/AssetBundles/Sprites/Chara/" in payload.get("prefixes", ())
+    assert background is False
+
+
+def test_background_check_starts_light_on_metadata_snapshot(tmp_path, monkeypatch):
+    """快照落后官方时，后台检查自动启动基础资料更新把新内容刷进总览。"""
+    tasks = _RecordTasks()
+    center = _stub_metadata_center(tmp_path, monkeypatch, tasks=tasks)
+
+    center._background_check()
+
+    assert len(tasks.started) == 1
+    payload, background = tasks.started[0]
+    assert payload["update_mode"] == "light"
+    assert background is True
+    assert center._background_state["started"][0]["reason"] == "version"
 
 
 def test_background_check_starts_light_for_stale_manifest(tmp_path, monkeypatch):
@@ -211,17 +292,17 @@ def test_background_check_starts_light_for_stale_manifest(tmp_path, monkeypatch)
         uses_manifest = True
 
     monkeypatch.setattr(center, "_providers", lambda: {"tskx": _Provider()})
-    calls: list[tuple[str, str]] = []
+    calls: list[tuple[str, str, bool]] = []
 
-    def start(game, mode=None):
-        """记录自动更新的游戏与范围。"""
-        calls.append((game, mode))
+    def start(game, mode=None, *, background=False):
+        """记录自动更新的游戏、范围与后台标记。"""
+        calls.append((game, mode, background))
         return "task-1"
 
     monkeypatch.setattr(center, "apply", start)
     center._background_check()
 
-    assert calls == [("tskx", "light")]
+    assert calls == [("tskx", "light", True)]
     assert center._background_state["started"] == [{
         "game": "tskx",
         "task": "task-1",

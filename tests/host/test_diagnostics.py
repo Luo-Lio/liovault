@@ -57,16 +57,18 @@ def test_build_diagnostics_handles_empty_library_and_trims_task_history(tmp_path
     )
 
     assert diagnostics["schema"] == 1
+    assert diagnostics["app"]["version"]
     assert diagnostics["generatedAt"] == "2026-11-10T00:00:00Z"
     assert diagnostics["library"]["games"] == []
     assert [task["id"] for task in diagnostics["tasks"]] == [
         f"task-{index}" for index in range(2, 52)
     ]
     assert set(diagnostics["tasks"][0]) == {
-        "id", "game", "state", "error", "started_at", "ended_at"
+        "id", "game", "scope", "state", "progress", "error", "errorLength",
+        "errorTruncated", "started_at", "ended_at", "logTail",
     }
-    assert len(diagnostics["logs"]) == 300
-    assert diagnostics["logs"][0] == "line-1"
+    assert len(diagnostics["logs"]) == 301
+    assert diagnostics["logs"][0] == "line-0"
 
 
 def test_build_diagnostics_zip_contains_three_entries_without_writing(tmp_path):
@@ -127,7 +129,7 @@ def test_build_diagnostics_task_limit_boundaries(tmp_path, count, expected):
     assert len(diagnostics["tasks"]) == expected
 
 
-@pytest.mark.parametrize("count,expected", [(0, 0), (299, 299), (300, 300), (301, 300)])
+@pytest.mark.parametrize("count,expected", [(0, 0), (999, 999), (1000, 1000), (1001, 1000)])
 def test_build_diagnostics_log_limit_boundaries(tmp_path, count, expected):
     """日志行在上限前、上限处与上限后均保留正确数量。"""
     diagnostics = build_diagnostics(
@@ -135,3 +137,37 @@ def test_build_diagnostics_log_limit_boundaries(tmp_path, count, expected):
         log_lines=[str(index) for index in range(count)],
     )
     assert len(diagnostics["logs"]) == expected
+
+
+def test_build_diagnostics_task_error_truncated_and_log_tail_attached(tmp_path):
+    """超长错误只留头部并记全长,任务日志尾巴按 id 附到对应任务。"""
+    long_error = "失败原因" + "x" * 5000
+    diagnostics = build_diagnostics(
+        tmp_path,
+        task_history=[
+            {
+                "id": "task-long",
+                "game": "dotabyss",
+                "state": "failed",
+                "scope": {"action": "update"},
+                "progress": {"phase": "export", "percent": 88},
+                "error": long_error,
+            },
+            {"id": "task-short", "game": "dotabyss", "state": "failed", "error": "短错误"},
+        ],
+        task_logs={"task-long": ["边下边导出完成:4663/4663 条"]},
+    )
+
+    long_task, short_task = diagnostics["tasks"]
+    assert long_task["errorTruncated"] is True
+    assert long_task["errorLength"] == len(long_error)
+    assert long_task["error"].startswith("失败原因")
+    assert len(long_task["error"]) == 2000
+    assert long_task["scope"] == {"action": "update"}
+    assert long_task["progress"] == {"phase": "export", "percent": 88}
+    assert long_task["logTail"] == ["边下边导出完成:4663/4663 条"]
+    assert short_task["errorTruncated"] is False
+    assert short_task["error"] == "短错误"
+    assert short_task["logTail"] == []
+    assert diagnostics["app"]["layout"] in {"source", "onefile", "onedir"}
+    assert "version" in diagnostics["app"]

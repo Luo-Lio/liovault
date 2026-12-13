@@ -2,7 +2,7 @@
 
 LioVault 是一个面向多平台游戏的本地故事资源库与观看工具。项目把采集、资源库、观看服务和客户端分开，观看层只读取本地库，不直接连接游戏资源接口。非本机访问只允许登录、查看资源与退出；设置、任务、更新、导入、诊断等管理操作仅限本机。
 
-发布页提供 Windows 单文件程序与源码包两种形态；版本号以 `core/version.py` 的 `APP_VERSION` 和发布页标签为准，本文不写死当前版本。
+发布页提供 Windows 程序文件夹压缩包与源码包两种形态；版本号以 `core/version.py` 的 `APP_VERSION` 和发布页标签为准，本文不写死当前版本。
 
 ## 功能
 
@@ -16,8 +16,8 @@ LioVault 是一个面向多平台游戏的本地故事资源库与观看工具�
 
 ### 发布包
 
-1. 从发布页下载 `liovault-<版本>.exe`，放到一个有写权限的目录。下文用 `liovault.exe` 代指下载到的单文件程序，实际文件名带版本号。
-2. 双击 exe，或在终端执行：
+1. 从发布页下载 `liovault-<版本>.zip`，解压到一个有写权限的目录，程序文件都在解压得到的程序文件夹里（不要单独把 exe 拷出来用，同目录的 `_internal/` 是运行时必需的）。下文用 `liovault.exe` 代指程序文件夹里的 exe。
+2. 双击程序文件夹里的 exe，或在终端执行：
 
 ```text
 liovault.exe serve
@@ -38,7 +38,7 @@ liovault.exe serve --library D:\LioVault\library-root --port 10721
 
 发布包已内置 Spine 与 Live2D 运行时（`vendor/`），不需要另外下载。源码包把同一目录放在解压根；从仓库直接运行时，`vendor/` 位于 `LioVault/` 的同级，Live2D 依赖用 `tools/vendor_live2d.py` 生成，Spine 运行时按版本放到 `vendor/spine/`（4.0）与 `vendor/spine41/`（4.1）。GitHub 仓库本身不含 `vendor/`（被 `.gitignore` 忽略），自动生成的 Source code 压缩包也没有；源码安装请下载 Release 里的 `liovault-<版本>-source.zip`。
 
-Windows 可能对未签名的 exe 弹出 SmartScreen 提示，这是当前发布包的已知限制。双击 exe 等价于 `liovault.exe serve`；双击启动不会保留命令行窗口，从终端启动时仍复用当前终端。
+Windows 可能对未签名的 exe 弹出 SmartScreen 提示，这是当前发布包的已知限制。双击程序文件夹里的 exe 等价于 `liovault.exe serve`；双击启动不会保留命令行窗口，从终端启动时仍复用当前终端。旧版单文件程序无法在程序内直接更新到文件夹版，更新中心会明确拒绝并提示手动安装：解压新版程序文件夹后，把旧安装同目录的 `portable.txt`（如有）和库目录按首次启动向导的迁移流程带过去，不要把新旧文件夹混在同一目录里互相覆盖。
 
 ### 源码
 

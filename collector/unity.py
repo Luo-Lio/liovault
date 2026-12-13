@@ -38,6 +38,9 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import sys
+import threading
+import types
 
 #: 能落地的角色(与 ``tools/fetch_assets.py`` 的 ``EXPORTABLE`` 同值);
 #: 其余角色只记进 index,不产出文件。
@@ -51,6 +54,51 @@ RIFF_MAGIC = b"RIFF"
 WAVE_MAGIC = b"WAVE"
 #: Ogg 文件头(偏移 0..3);UnityPy 对 Ogg 存储的 AudioClip 原样返回,故也算合法音频。
 OGG_MAGIC = b"OggS"
+
+#: FMOD 守卫的状态:整个进程只试一次真实导入,结果(真实模块或占位模块)之后复用。
+_fmod_guard_lock = threading.Lock()
+_fmod_guard_done = False
+
+
+def _fmod_unavailable(*_args, **_kwargs):
+    """占位 FMOD 模块的解码入口:只在真要解 FSB/PCM 时才抛错。"""
+    raise RuntimeError("FMOD 音频解码不可用:fmod_toolkit 导入失败(见 fmod_toolkit._load_error)")
+
+
+def ensure_unity_export_importable() -> None:
+    """让 UnityPy.export 的导入不被 FMOD 原生库加载失败拖垮。
+
+    UnityPy 的 ``Texture2D.image`` / ``Sprite.image`` / ``AudioClip.samples``
+    都从 ``UnityPy.export`` 包导入,而该包在初始化时就导入
+    ``AudioClipConverter``,后者顶层 ``import fmod_toolkit``,再往下
+    pyfmodex 在导入时用 ``ctypes.CDLL`` 加载 ``fmod.dll``。DLL 在冻结包里
+    加载失败时(杀毒软件拦截 Temp 解压文件、旧构建漏带该 DLL 等),连纯纹理
+    导出都会抛 ``PyInstallerImportError`` 整包失败。FMOD 只服务 FSB/PCM 的
+    音频解码:真实模块导入失败时装一个占位模块,纹理与 Ogg/WAV/MP4 音频
+    照常导出,真正需要 FMOD 的条目在取数时按单条失败上报。
+    """
+    global _fmod_guard_done
+    if _fmod_guard_done:
+        return
+    with _fmod_guard_lock:
+        if _fmod_guard_done:
+            return
+        if sys.modules.get("fmod_toolkit") is not None:
+            _fmod_guard_done = True
+            return
+        # sys.modules 里是 None 表示有人主动堵过这个导入,直接走试导入让它
+        # 抛错后装占位;其余情况正常试一次真实导入。
+        try:
+            import fmod_toolkit  # noqa: F401 - 延迟到导出时才试
+        except Exception as exc:
+            stub = types.ModuleType("fmod_toolkit")
+            stub._load_error = exc  # type: ignore[attr-defined]
+            stub.raw_to_wav = _fmod_unavailable  # type: ignore[attr-defined]
+            stub.sound_to_wav = _fmod_unavailable  # type: ignore[attr-defined]
+            stub.subsound_to_wav = _fmod_unavailable  # type: ignore[attr-defined]
+            stub.get_pyfmodex_system_instance = _fmod_unavailable  # type: ignore[attr-defined]
+            sys.modules["fmod_toolkit"] = stub
+        _fmod_guard_done = True
 
 
 @dataclasses.dataclass
@@ -103,6 +151,7 @@ def export_entries(raw: bytes, entries: list[dict], *, objects_reader=None) -> E
     if not exportable:
         return result
 
+    ensure_unity_export_importable()
     try:
         if objects_reader is None:
             textures, clips, texts = _index_objects(raw)
@@ -379,6 +428,7 @@ def read_bundle(path, stems=frozenset()):
     from core.library.gaps import BundleScan
 
     raw = Path(path).read_bytes()
+    ensure_unity_export_importable()
     import UnityPy  # 延迟导入:只有真扫包时才需要
 
     env = UnityPy.load(raw)

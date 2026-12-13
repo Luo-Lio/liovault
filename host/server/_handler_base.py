@@ -146,8 +146,17 @@ class _RequestHandlerBase(BaseHTTPRequestHandler):
         if decoded == "/api" or decoded.startswith("/api/"):
             # 存储位置只能在运行服务的那台机器上操作;先于认证判定,
             # 局域网请求无论有没有凭证都得到 403(不是 401)。
-            if decoded.startswith("/api/library/") and not self._client_is_local():
-                self._fail(403, "存储位置只允许在本机操作")
+            local_only_path = (
+                decoded.startswith(("/api/library/", "/api/repair/"))
+                or decoded == "/api/repair"
+            )
+            if local_only_path and not self._client_is_local():
+                message = (
+                    "安全修复只允许在本机操作"
+                    if decoded == "/api/repair" or decoded.startswith("/api/repair/")
+                    else "存储位置只允许在本机操作"
+                )
+                self._fail(403, message)
                 return
             if not self._request_authenticated() and decoded not in OPEN_API_PATHS:
                 # 先判凭证再判路由:无凭证的非本机请求统一得到 401。
@@ -168,6 +177,8 @@ class _RequestHandlerBase(BaseHTTPRequestHandler):
                 "/api/import/scan",
                 "/api/import/pick",
                 "/api/plugins",
+                "/api/repair/status",
+                "/api/repair/run",
             } or decoded.startswith(("/api/auth/", "/api/update/", "/api/plugins/"))
             if (
                 self.host.tasks is None

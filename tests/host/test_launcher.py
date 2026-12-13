@@ -59,6 +59,46 @@ def test_launcher_configures_plugin_repository_when_no_plugins_are_installed(tmp
         launcher.stop()
 
 
+def test_launcher_storage_migration_persists_settings_without_switching_root(
+    tmp_path, repo_root, monkeypatch
+):
+    """Launcher 接线保存新 storageRoot,但运行中的库和存储根不活切换。"""
+    from host import launcher as launcher_module
+    from host.settings import Settings
+
+    source = tmp_path / "storage"
+    library = source / "library-root"
+    library.mkdir(parents=True)
+    (library / "library.json").write_text(
+        '{"schema":1,"library_id":"0123456789abcdef0123456789abcdef"}',
+        encoding="utf-8",
+    )
+    (source / "data").mkdir()
+    (source / "data" / "cache.bin").write_bytes(b"cache")
+    monkeypatch.setattr(launcher_module, "writable_root", lambda: source)
+    saved = []
+    monkeypatch.setattr(launcher_module, "save_settings", saved.append)
+
+    launcher = launcher_module.Launcher(
+        library,
+        repo_root / "viewer",
+        repo_root / "games",
+        settings=Settings(storage_root=str(source), library_root=str(library)),
+    )
+    try:
+        target = tmp_path / "new-storage"
+        snapshot = launcher._location.start_storage_migrate(str(target))
+        assert snapshot["kind"] == "storage-migrate"
+        wait_until(lambda: launcher._location.job()["state"] == "done")
+        assert saved[-1].storage_root == str(target)
+        assert saved[-1].library_root == str(target / "library-root")
+        assert launcher._settings["current"] == saved[-1]
+        assert launcher._host.library_root == library
+        assert launcher._location.location()["storageRoot"] == str(source)
+    finally:
+        launcher.stop()
+
+
 def test_library_paths_stay_read_only(tmp_library, repo_root, launch_deps):
     """库路径依旧 405;跨站信号的 ``/api`` 写请求被 403 拒绝,不产生任务。"""
     launcher = launch(tmp_library, repo_root / "viewer", repo_root / "games",

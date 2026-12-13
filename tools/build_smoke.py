@@ -1,4 +1,8 @@
-"""构建 PyInstaller 单文件并输出冒烟产物大小。
+"""构建 PyInstaller 文件夹(onedir)产物并输出冒烟产物大小。
+
+文件夹形态把运行时与 ``fmod.dll`` 等原生库放在 exe 同目录的程序文件夹里,
+不再每次启动解压到 Temp,杀毒软件的启发式拦截概率远低于单文件形态;
+单文件 ``--onefile`` 仅在显式改回构建命令时使用。
 
 打包契约见 ``docs/technical/development.md`` 的构建说明:
 
@@ -15,6 +19,10 @@
   子命令的输出不受影响;
 - ``av``(PyAV)必须按整包收集:它自身不带 PyInstaller hook,而 DOTABYSS 音频导出
   依赖其中的原生扩展与 FFmpeg 动态库,漏收集只会在冻结包导出音频时报缺编码器;
+- ``fmod_toolkit`` 与 ``pyfmodex`` 必须按整包收集:前者带 ``fmod.dll``,后者在
+  ``fmod_toolkit.importer`` 里是函数内动态导入,静态分析漏掉时会以
+  ``PyInstallerImportError`` 冒充 DLL 缺失把整包导出拖垮;显式收集两包兜底,
+  运行时再由 ``collector.unity.ensure_unity_export_importable`` 降级;
 - ``msgpack`` 是 DOTABYSS 插件的运行期依赖(``masterdata.py`` 顶层导入)。插件代码
   不在发布树里,静态分析看不到这个导入,必须显式整包收集,否则更新状态与插件
   页面会在冻结包里报 ``ModuleNotFoundError``。
@@ -158,7 +166,7 @@ def build_command(publish_root: Path, icon_path: Path) -> list[str]:
         sys.executable,
         "-m",
         "PyInstaller",
-        "--onefile",
+        "--onedir",
         "--windowed",
         "--name",
         "dsv",
@@ -188,6 +196,8 @@ def build_command(publish_root: Path, icon_path: Path) -> list[str]:
         "PIL",
         "--collect-all",
         "fmod_toolkit",
+        "--collect-all",
+        "pyfmodex",
         "--collect-all",
         "cricodecs",
         "--collect-all",
@@ -252,7 +262,9 @@ def build_smoke(icon_path: Path | None = None, *, require_vendor: bool = False) 
 
     command = build_command(publish_root, target_icon)
     dist_path = Path(command[command.index("--distpath") + 1])
-    artifact = dist_path / "dsv.exe"
+    # onedir 产物是 dist/smoke/dsv/ 文件夹,exe 在文件夹根。
+    artifact_dir = dist_path / "dsv"
+    artifact = artifact_dir / "dsv.exe"
 
     print("构建命令:")
     print(" ".join(f'"{part}"' if " " in part else part for part in command))
@@ -262,8 +274,9 @@ def build_smoke(icon_path: Path | None = None, *, require_vendor: bool = False) 
     print(f"构建耗时: {elapsed:.3f} 秒")
     print(f"构建退出码: {completed.returncode}")
     if completed.returncode == 0 and artifact.is_file():
+        total = sum(p.stat().st_size for p in artifact_dir.rglob("*") if p.is_file())
         print(f"产物: {artifact}")
-        print(f"产物字节数: {artifact.stat().st_size}")
+        print(f"产物文件夹字节数: {total}")
     else:
         print(f"产物未生成: {artifact}")
     return completed.returncode

@@ -16,6 +16,7 @@ LOG_FILE_NAME = "liovault.log"
 LOG_MAX_BYTES = 2 * 1024 * 1024
 LOG_BACKUP_COUNT = 3
 TAIL_MAX_BYTES = 256 * 1024
+TAIL_ALL_MAX_BYTES = 512 * 1024
 RECENT_MAX_LINES = 1000
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -200,6 +201,62 @@ def tail(limit: int = 200, path: str | os.PathLike[str] | None = None) -> list[s
         first_newline = data.find(b"\n")
         data = data[first_newline + 1 :] if first_newline >= 0 else b""
     lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[-limit:]
+
+
+def _tail_bytes(file: Path, budget: int) -> bytes:
+    """读取文件末尾至多 ``budget`` 字节并丢弃不完整的首行。"""
+    with file.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        start = max(0, size - budget)
+        handle.seek(start, os.SEEK_SET)
+        data = handle.read(size - start)
+    if start:
+        first_newline = data.find(b"\n")
+        data = data[first_newline + 1 :] if first_newline >= 0 else b""
+    return data
+
+
+def tail_all(limit: int = 200, path: str | os.PathLike[str] | None = None) -> list[str]:
+    """连同轮转备份按时间顺序返回最后 ``limit`` 行。
+
+    诊断包要能看到上一次运行留下的日志,只读主文件尾巴会在刚重启时
+    只剩启动行。备份按 ``.3``、``.2``、``.1``、主文件的顺序拼接,
+    总字节预算从最新文件往回吃。
+
+    Args:
+        limit: 返回行数;非正整数或布尔值返回空列表。
+        path: 主日志文件路径;省略时使用 :func:`log_path`。
+
+    Returns:
+        list[str]: 按时间顺序的完整文本行;全部文件不存在时为空列表。
+
+    复杂度:
+        时间/空间 O(min(全部日志大小, TAIL_ALL_MAX_BYTES))。
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        return []
+    main = Path(path) if path is not None else log_path()
+    files = [main.with_name(main.name + f".{index}") for index in range(LOG_BACKUP_COUNT, 0, -1)]
+    files.append(main)
+    budget = TAIL_ALL_MAX_BYTES
+    segments: list[bytes] = []
+    for file in reversed(files):
+        if budget <= 0:
+            break
+        if not file.is_file():
+            continue
+        try:
+            data = _tail_bytes(file, budget)
+        except OSError:
+            continue
+        budget -= len(data)
+        segments.append(data)
+    segments.reverse()
+    lines: list[str] = []
+    for data in segments:
+        lines.extend(data.decode("utf-8", errors="replace").splitlines())
     return lines[-limit:]
 
 

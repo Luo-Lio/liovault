@@ -16,6 +16,7 @@ import {
   hasAcceptedDisclaimer, markDisclaimerAccepted
 } from "./core/disclaimer.js";
 import { showLaunchNoticeOnce } from "./core/notice.js";
+import { downloadDiagnostics } from "./core/panel.js";
 
 (function () {
   "use strict";
@@ -34,6 +35,8 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
 
   /* 游戏 id → /stats.json 条目；卡片与游戏页共用同一份快照。 */
   var statsById = {};
+  var statsLoaded = false;
+  var statsLoadFailed = false;
 
   var TASK_STATES = {
     pending: "等待中",
@@ -1729,11 +1732,32 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
   var settingsUpdateOpen = $("#settingsUpdateOpen");
   var storagePath = $("#storagePath");
   var storageRootPath = $("#storageRootPath");
+  var storageRootMeta = $("#storageRootMeta");
   var storageMeta = $("#storageMeta");
   var storageJobNote = $("#storageJobNote");
   var storageMigrateBtn = $("#storageMigrateBtn");
+  var storageRootMigrateBtn = $("#storageRootMigrateBtn");
   var storageAdoptBtn = $("#storageAdoptBtn");
   var storageOpenBtn = $("#storageOpenBtn");
+  var storageUninstallRow = $("#storageUninstallRow");
+  var storageUninstallSelect = $("#storageUninstallGame");
+  var storageUninstallButton = $("#storageUninstallButton");
+  var storageUninstallNote = $("#storageUninstallNote");
+  var repairSection = $("#repairSection");
+  var repairCheckBtn = $("#repairCheckBtn");
+  var repairRunBtn = $("#repairRunBtn");
+  var repairLocalNote = $("#repairLocalNote");
+  var repairStatus = $("#repairStatus");
+  var repairError = $("#repairError");
+  var repairDiagnostic = $("#repairDiagnostic");
+  var repairProblemList = $("#repairProblemList");
+  var repairOutput = $("#repairOutput");
+  var repairActionList = $("#repairActionList");
+  var repairRemainingWrap = $("#repairRemainingWrap");
+  var repairRemainingList = $("#repairRemainingList");
+  var repairRestartHint = $("#repairRestartHint");
+  var repairBusy = false;
+  var repairCanRun = false;
   var settingsLastFocus = null;
   var libraryLocation = null;
   var locationJob = null;
@@ -1746,6 +1770,7 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
   function openSettings(opener) {
     if (!sessionIsLocal) return;
     if (!settingsDialog.hidden) return;
+    setRepairAvailability(true);
     if (!tasksDrawer.hidden) closeTasks(false);
     if (!appsDrawer.hidden) closeApps(false);
     settingsLastFocus = opener || document.activeElement;
@@ -1797,6 +1822,34 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
   var settingsDisclaimer = $("#settingsDisclaimer");
   if (settingsDisclaimer) {
     settingsDisclaimer.addEventListener("click", function () { openDisclaimer(settingsDisclaimer); });
+  }
+
+  var settingsDiagnostics = $("#settingsDiagnostics");
+  if (settingsDiagnostics) {
+    settingsDiagnostics.addEventListener("click", function () {
+      if (settingsDiagnostics.disabled) return;
+      var label = settingsDiagnostics.textContent;
+      settingsDiagnostics.disabled = true;
+      settingsDiagnostics.textContent = "正在打包…";
+      downloadDiagnostics().then(function (result) {
+        var safeName = String(result.filename || "").replace(/[\\/:*?"<>|]/g, "_") || "liovault-diagnostics.zip";
+        var url = URL.createObjectURL(result.blob);
+        var link = document.createElement("a");
+        link.href = url;
+        link.download = safeName;
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        toast("诊断包已开始下载");
+      }).catch(function (error) {
+        toast(error && error.message ? error.message : "诊断包导出失败");
+      }).then(function () {
+        settingsDiagnostics.disabled = false;
+        settingsDiagnostics.textContent = label;
+      });
+    });
   }
 
   settingsUpdateOpen.addEventListener("click", function () {
@@ -1941,7 +1994,7 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
   /* ---------- 存储位置 ---------- */
   function setStorageBusy(busy) {
     storageBusy = busy;
-    [storageMigrateBtn, storageAdoptBtn].forEach(function (btn) {
+    [storageMigrateBtn, storageRootMigrateBtn, storageAdoptBtn].forEach(function (btn) {
       btn.disabled = busy;
     });
   }
@@ -1958,6 +2011,14 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
 
   function renderLocation(doc) {
     libraryLocation = doc || null;
+    if (doc && typeof doc.storageRoot === "string" && doc.storageRoot && storageRootPath) {
+      storageRootPath.textContent = doc.storageRoot;
+    }
+    if (storageRootMeta) {
+      var storageBytes = doc && doc.storageBytes;
+      storageRootMeta.textContent = "资源、清单、缓存、插件与更新" +
+        (typeof storageBytes === "number" && isFinite(storageBytes) ? " · " + formatBytes(storageBytes) + " 已用" : "");
+    }
     if (doc && typeof doc.freeBytes === "number") {
       storageFreeBytes = doc.freeBytes;
       var cap = $("#storageCap");
@@ -1996,7 +2057,7 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
             ? "存储位置只允许在本机修改；在手机上只能查看资源。"
             : (error && error.message ? error.message : "存储位置读取失败。");
         }
-        [storageMigrateBtn, storageAdoptBtn, storageOpenBtn].forEach(function (btn) {
+        [storageMigrateBtn, storageRootMigrateBtn, storageAdoptBtn, storageOpenBtn].forEach(function (btn) {
           if (btn) btn.disabled = true;
         });
         return null;
@@ -2010,6 +2071,8 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
     if (!note) return;
     var state = job.state;
     note.classList.toggle("is-error", state === "failed");
+    var restartRequired = state === "done" && job.kind === "storage-migrate" && job.restartRequired === true;
+    note.classList.toggle("is-ok", restartRequired);
 
     if (state === "running" || state === "verifying") {
       var total = typeof job.totalBytes === "number" ? job.totalBytes : 0;
@@ -2026,11 +2089,20 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
 
     setStorageBusy(false);
     if (state === "done") {
+      if (restartRequired) {
+        if (storageRootMigrateBtn) storageRootMigrateBtn.disabled = true;
+        note.textContent = "已迁移完成，请关闭并重新打开程序后生效";
+        return;
+      }
       note.textContent = "已切换到新位置。旧目录仍保留，确认无误后可手动删除。";
       return;
     }
     if (state === "failed") {
-      note.textContent = job.error ? "迁移失败：" + job.error : "迁移失败；旧库仍在原位置继续服务。";
+      var failure = job.error;
+      if (!failure && job.kind === "storage-migrate") {
+        failure = job.message || (typeof job.detail === "string" ? job.detail : "");
+      }
+      note.textContent = failure ? "迁移失败：" + failure : "迁移失败；旧库仍在原位置继续服务。";
       return;
     }
     note.textContent = "迁移期间不要关闭程序；移动大库可能需要几分钟。迁移和导入都只处理资源，不动设置与任务记录。";
@@ -2056,10 +2128,14 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
           return;
         }
         if (job && job.state === "done") {
-          toast("存储位置已切换");
-          loadLocation();
-          loadStats();
-          loadTasks();
+          if (job.kind === "storage-migrate" && job.restartRequired === true) {
+            toast("已迁移完成，请关闭并重新打开程序后生效");
+          } else {
+            toast("存储位置已切换");
+            loadLocation();
+            loadStats();
+            loadTasks();
+          }
         }
       })
       .catch(function () {
@@ -2109,6 +2185,264 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
       return doc && typeof doc.path === "string" ? doc.path : "";
     });
   }
+
+  function storageResponseError(response) {
+    return response.text().then(function (text) {
+      var message = String(text || "").trim();
+      if (message) {
+        try {
+          var doc = JSON.parse(message);
+          if (doc && typeof doc.message === "string") message = doc.message;
+          else if (typeof doc.detail === "string") message = doc.detail;
+          else if (doc.detail && typeof doc.detail.message === "string") message = doc.detail.message;
+        } catch (e) {}
+      }
+      message = message.replace(/^\s*\d{3}\s+/u, "").trim();
+      return message || "请求失败（" + response.status + "）";
+    });
+  }
+
+  function startStorageRootMigration(path) {
+    if (!sessionIsLocal || storageBusy) return Promise.resolve();
+    setStorageBusy(true);
+    if (storageJobNote) {
+      storageJobNote.classList.remove("is-error");
+      storageJobNote.textContent = "正在登记存储根迁移任务…";
+    }
+    return fetch("/api/library/storage-migrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ target: path })
+    }).then(function (response) {
+      if (!response.ok) {
+        return storageResponseError(response).then(function (message) {
+          throw new Error(message);
+        });
+      }
+      return response.json();
+    }).then(function (job) {
+      renderJob(job);
+      pollJob();
+      return job;
+    }).catch(function (error) {
+      setStorageBusy(false);
+      if (storageJobNote) {
+        storageJobNote.classList.add("is-error");
+        storageJobNote.textContent = error && error.message ? error.message : "无法开始存储根迁移。";
+      }
+    });
+  }
+
+  function requestStorageRootMigration() {
+    if (!sessionIsLocal || storageBusy) return Promise.resolve();
+    return pickDirectory().then(function (path) {
+      if (!path) return;
+      var message = "将把当前存储根中的资源库、data、plugins 和 updates 复制到所选位置。" +
+        "完成后需要关闭并重新打开程序才会生效；旧目录不会删除。确定迁移吗？";
+      if (!window.confirm(message)) return;
+      return startStorageRootMigration(path);
+    }).catch(function (error) {
+      if (storageJobNote) {
+        storageJobNote.classList.add("is-error");
+        storageJobNote.textContent = error && error.message ? error.message : "无法打开路径选择器。";
+      }
+    });
+  }
+
+  if (storageRootMigrateBtn) {
+    storageRootMigrateBtn.addEventListener("click", requestStorageRootMigration);
+  }
+
+  /* ---------- 安全修复 ---------- */
+  function setRepairAvailability(isLocal) {
+    if (!repairSection) return;
+    repairSection.setAttribute("aria-disabled", String(!isLocal));
+    repairSection.classList.toggle("is-disabled", !isLocal);
+    if (repairLocalNote) repairLocalNote.hidden = isLocal;
+    if (repairCheckBtn) repairCheckBtn.disabled = !isLocal || repairBusy;
+    if (repairRunBtn) repairRunBtn.disabled = !isLocal || repairBusy || !repairCanRun;
+  }
+
+  function setRepairBusy(busy, action) {
+    repairBusy = busy;
+    if (repairSection) repairSection.setAttribute("aria-busy", String(busy));
+    if (repairCheckBtn) repairCheckBtn.textContent = busy && action === "check" ? "检查中…" : "检查";
+    if (repairRunBtn) repairRunBtn.textContent = busy && action === "run" ? "正在修复…" : "执行安全修复";
+    setRepairAvailability(sessionIsLocal);
+  }
+
+  function repairPluginName(pluginId) {
+    var catalog = catalogById[pluginId];
+    if (catalog && catalog.title) return catalog.title;
+    var definition = registryById[pluginId];
+    return definition && definition.name ? definition.name : pluginId || "未知插件";
+  }
+
+  function repairProblemEntries(doc) {
+    var issues = [];
+    var pluginMessages = Object.create(null);
+    var plugins = doc && Array.isArray(doc.plugins) ? doc.plugins : [];
+    plugins.forEach(function (plugin) {
+      if (!plugin || !Array.isArray(plugin.problems)) return;
+      var pluginName = repairPluginName(plugin.id);
+      plugin.problems.forEach(function (message) {
+        if (typeof message !== "string" || !message.trim()) return;
+        pluginMessages[message] = true;
+        issues.push({ plugin: pluginName, message: message });
+      });
+    });
+    var problems = doc && Array.isArray(doc.problems) ? doc.problems : [];
+    problems.forEach(function (message) {
+      if (typeof message !== "string" || !message.trim() || pluginMessages[message]) return;
+      issues.push({ plugin: "", message: message });
+    });
+    return issues;
+  }
+
+  function renderRepairIssues(issues, list) {
+    list.textContent = "";
+    issues.forEach(function (issue) {
+      var item = document.createElement("li");
+      item.textContent = issue.plugin ? issue.plugin + "：" + issue.message : issue.message;
+      list.appendChild(item);
+    });
+  }
+
+  function renderRepairStrings(values, list, emptyMessage) {
+    list.textContent = "";
+    var items = Array.isArray(values) ? values.filter(function (value) {
+      return typeof value === "string" && value.trim();
+    }) : [];
+    if (!items.length && emptyMessage) items = [emptyMessage];
+    items.forEach(function (value) {
+      var item = document.createElement("li");
+      item.textContent = value;
+      list.appendChild(item);
+    });
+    return items;
+  }
+
+  function repairResponseError(response) {
+    return response.text().then(function (text) {
+      var message = String(text || "").trim();
+      if (message) {
+        try {
+          var doc = JSON.parse(message);
+          var detail = doc && doc.detail;
+          if (doc && typeof doc.message === "string") message = doc.message;
+          else if (typeof detail === "string") message = detail;
+          else if (detail && typeof detail.message === "string") message = detail.message;
+          else if (detail && typeof detail === "object") message = JSON.stringify(detail);
+          else if (doc === null) message = "";
+        } catch (e) {}
+      }
+      message = message.replace(/^\s*\d{3}\s+/u, "").trim();
+      return message || "请求失败（" + response.status + "）";
+    });
+  }
+
+  function checkRepair() {
+    if (!sessionIsLocal || repairBusy) return Promise.resolve(null);
+    repairCanRun = false;
+    repairError.hidden = true;
+    repairError.textContent = "";
+    repairDiagnostic.hidden = true;
+    repairOutput.hidden = true;
+    repairStatus.dataset.state = "checking";
+    repairStatus.textContent = "正在检查…";
+    setRepairBusy(true, "check");
+    return fetch("/api/repair/status", { cache: "no-store", headers: { Accept: "application/json" } })
+      .then(function (response) {
+        if (!response.ok) {
+          return repairResponseError(response).then(function (message) { throw new Error(message); });
+        }
+        return response.json();
+      })
+      .then(function (doc) {
+        if (!doc || typeof doc !== "object" || Array.isArray(doc) || !Array.isArray(doc.problems)) {
+          throw new Error("检查结果格式无效，请重试或查看程序日志。");
+        }
+        var issues = repairProblemEntries(doc);
+        renderRepairIssues(issues, repairProblemList);
+        repairCanRun = issues.length > 0;
+        repairDiagnostic.hidden = !repairCanRun;
+        repairStatus.dataset.state = repairCanRun ? "issue" : "ok";
+        repairStatus.textContent = repairCanRun
+          ? "检查完成，发现 " + issues.length + " 项问题。"
+          : "未发现问题，程序当前状态正常。";
+        return doc;
+      })
+      .catch(function (error) {
+        repairCanRun = false;
+        repairStatus.dataset.state = "error";
+        repairStatus.textContent = "检查失败。";
+        repairError.textContent = error && error.message ? error.message : "无法检查程序状态。";
+        repairError.hidden = false;
+        return null;
+      })
+      .then(function (doc) {
+        setRepairBusy(false, "check");
+        return doc;
+      });
+  }
+
+  function renderRepairResult(doc) {
+    if (!doc || !Array.isArray(doc.actions) || !Array.isArray(doc.problems)) {
+      throw new Error("修复结果格式无效，请查看程序日志。");
+    }
+    repairOutput.hidden = false;
+    renderRepairStrings(doc && doc.actions, repairActionList, "没有需要执行的修改。");
+    var remaining = renderRepairStrings(doc && doc.problems, repairRemainingList, "");
+    repairRemainingWrap.hidden = remaining.length === 0;
+    repairCanRun = remaining.length > 0;
+    repairRestartHint.hidden = !(doc && doc.restartRequired === true);
+    repairStatus.dataset.state = remaining.length ? "issue" : "ok";
+    repairStatus.textContent = remaining.length
+      ? "修复已执行，但仍有 " + remaining.length + " 项问题。"
+      : "已恢复正常。";
+  }
+
+  function runRepair() {
+    if (!sessionIsLocal || repairBusy || !repairCanRun) return Promise.resolve(null);
+    var message = "将执行安全修复：修复配置、目录结构与损坏插件。" +
+      "资源库和已下载文件不会删除；损坏插件会隔离改名。确定继续吗？";
+    if (!window.confirm(message)) return Promise.resolve(null);
+    repairError.hidden = true;
+    repairError.textContent = "";
+    repairDiagnostic.hidden = true;
+    repairOutput.hidden = true;
+    repairStatus.dataset.state = "running";
+    repairStatus.textContent = "正在执行安全修复…";
+    setRepairBusy(true, "run");
+    return fetch("/api/repair/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ confirm: "repair" })
+    }).then(function (response) {
+      if (!response.ok) {
+        return repairResponseError(response).then(function (reason) { throw new Error(reason); });
+      }
+      return response.json();
+    }).then(function (doc) {
+      if (!doc || doc.ok !== true) {
+        throw new Error(doc && (doc.message || doc.detail) || "修复服务未确认完成。");
+      }
+      renderRepairResult(doc);
+      return doc;
+    }).catch(function (error) {
+      repairStatus.dataset.state = "error";
+      repairStatus.textContent = "修复失败。";
+      repairError.textContent = error && error.message ? error.message : "无法执行安全修复。";
+      repairError.hidden = false;
+      return null;
+    }).then(function (doc) {
+      setRepairBusy(false, "run");
+      return doc;
+    });
+  }
+
+  if (repairCheckBtn) repairCheckBtn.addEventListener("click", checkRepair);
+  if (repairRunBtn) repairRunBtn.addEventListener("click", runRepair);
 
   storageMigrateBtn.addEventListener("click", function () {
     if (storageBusy) return;
@@ -2175,13 +2509,75 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
     return (card && card.dataset.gameId) || "";
   }
 
+  function isUninstallEligible(card, stats) {
+    return sessionIsLocal && !!card && !card.dataset.gameError && !!cardGameId(card) &&
+      !!stats && stats.available === true;
+  }
+
   function syncUninstallEntry(card, stats) {
     var entry = $(".game-more", card);
     if (!entry) return;
     /* 没有激活代际的卡片不提供卸载：没装的东西没有可删的，误点也只会得到 409。 */
-    var show = sessionIsLocal && !card.dataset.gameError && !!cardGameId(card) && !!stats && stats.available === true;
+    var show = isUninstallEligible(card, stats);
     entry.hidden = !show;
     entry.setAttribute("aria-label", "卸载" + (card.dataset.game || cardGameId(card)));
+  }
+
+  function syncStorageUninstallButton() {
+    if (!storageUninstallButton) return;
+    storageUninstallButton.disabled = !sessionIsLocal || !storageUninstallSelect ||
+      storageUninstallSelect.disabled || !storageUninstallSelect.value;
+  }
+
+  function syncStorageUninstallEntry() {
+    if (!storageUninstallRow || !storageUninstallSelect || !storageUninstallButton || !storageUninstallNote) return;
+    var selected = storageUninstallSelect.value;
+    storageUninstallRow.hidden = !sessionIsLocal;
+    storageUninstallSelect.disabled = true;
+    storageUninstallButton.disabled = true;
+    storageUninstallSelect.textContent = "";
+
+    var placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "选择游戏";
+    storageUninstallSelect.appendChild(placeholder);
+
+    if (!sessionIsLocal) {
+      storageUninstallNote.textContent = "删除游戏资源仅允许在本机操作。";
+      return;
+    }
+    if (!statsLoaded) {
+      placeholder.textContent = "正在读取游戏…";
+      storageUninstallNote.textContent = "正在读取本机游戏资源…";
+      return;
+    }
+    if (statsLoadFailed) {
+      placeholder.textContent = "无法读取游戏资源";
+      storageUninstallNote.textContent = "游戏资源状态读取失败，请刷新主页后重试。";
+      return;
+    }
+
+    var candidates = gameCards().filter(function (card) {
+      return isUninstallEligible(card, statsById[cardGameId(card)]);
+    });
+    if (!candidates.length) {
+      placeholder.textContent = "没有可删除资源的游戏";
+      storageUninstallNote.textContent = "当前没有已安装且存在激活代际的游戏资源可删除。";
+      return;
+    }
+
+    candidates.forEach(function (card) {
+      var option = document.createElement("option");
+      option.value = cardGameId(card);
+      option.textContent = card.dataset.game || cardGameId(card);
+      storageUninstallSelect.appendChild(option);
+    });
+    storageUninstallSelect.disabled = false;
+    storageUninstallSelect.value = candidates.some(function (card) {
+      return cardGameId(card) === selected;
+    }) ? selected : "";
+    storageUninstallNote.textContent = "会删除该游戏在资源库中的全部条目与派生文档；此操作不可撤销。";
+    syncStorageUninstallButton();
   }
 
   /* 卸载提示带单位：小库按 MB 显示，否则 GB 下会一律写成 0.00。 */
@@ -2203,22 +2599,47 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
     uninstallFocus = null;
   }
 
-  function openUninstall(card) {
+  function openUninstallFor(gameId, options) {
     if (!sessionIsLocal) return;
-    var gameId = cardGameId(card);
     if (!gameId) return;
-    var name = card.dataset.game || gameId;
+    var card = gameCards().filter(function (item) { return cardGameId(item) === gameId; })[0];
+    var name = card && card.dataset.game || gameId;
     var stats = statsById[gameId] || null;
+    var freedBytes = options && typeof options.freedBytes === "number" ? options.freedBytes :
+      (stats && stats.bytes);
     uninstallTarget = gameId;
     uninstallFocus = document.activeElement;
-    uninstallLede.textContent = "「" + name + "」已下载的资料与安装记录会被删除。";
-    uninstallNote.textContent =
-      (stats && stats.bytes ? "可回收约 " + freedText(stats.bytes) + "。" : "") +
-      "模块目录与原始素材不动；卸载不可撤销，重装需要重新采集。";
+    if (options && options.fromStorage) {
+      uninstallLede.textContent = "「" + name + "」在资源库中的全部条目与派生文档将被删除。";
+      uninstallNote.textContent =
+        (typeof freedBytes === "number" && freedBytes > 0 ? "可回收约 " + freedText(freedBytes) + "。" : "") +
+        "此操作不可撤销；重装需要重新采集。游戏模块目录与原始素材不会删除。";
+    } else {
+      uninstallLede.textContent = "「" + name + "」已下载的资料与安装记录会被删除。";
+      uninstallNote.textContent =
+        (freedBytes ? "可回收约 " + freedText(freedBytes) + "。" : "") +
+        "模块目录与原始素材不动；卸载不可撤销，重装需要重新采集。";
+    }
     uninstallScrim.hidden = false;
     uninstallDialog.hidden = false;
     lockBody(true);
     uninstallCancel.focus();
+  }
+
+  function openUninstall(card) {
+    if (!sessionIsLocal || !card) return;
+    var gameId = cardGameId(card);
+    if (!gameId) return;
+    var stats = statsById[gameId] || null;
+    openUninstallFor(gameId, { freedBytes: stats && stats.bytes });
+  }
+
+  function openStorageUninstall() {
+    if (!sessionIsLocal || !storageUninstallSelect || !storageUninstallSelect.value ||
+        !storageUninstallButton || storageUninstallButton.disabled) return;
+    var gameId = storageUninstallSelect.value;
+    var stats = statsById[gameId] || null;
+    openUninstallFor(gameId, { freedBytes: stats && stats.bytes, fromStorage: true });
   }
 
   function submitUninstall() {
@@ -2230,7 +2651,7 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
     });
     uninstallConfirm.disabled = true;
     uninstallConfirm.textContent = "正在卸载…";
-    fetch("/api/games/" + encodeURIComponent(gameId) + "/uninstall", {
+    return fetch("/api/games/" + encodeURIComponent(gameId) + "/uninstall", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ confirm: gameId })
@@ -2250,8 +2671,8 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
         if (doc.failed && doc.failed.length) {
           toast("有目录没删掉：" + doc.failed.join("、") + "，可重跑或交给 prune");
         }
-        /* 统计重新拉一遍：占用与卡片状态立刻跟上。 */
-        return loadStats();
+        /* 复用主页统计与设置位置读取，让卡片和存储页同步反映卸载结果。 */
+        return Promise.all([loadStats(), loadSettingsForms(), loadLocation()]);
       })
       .catch(function (err) {
         uninstallConfirm.disabled = false;
@@ -2264,6 +2685,9 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
   uninstallConfirm.addEventListener("click", submitUninstall);
   uninstallCancel.addEventListener("click", function () { closeUninstall(true); });
   uninstallScrim.addEventListener("click", function () { closeUninstall(true); });
+  uninstallDialog.addEventListener("keydown", function (event) { trapFocus(uninstallDialog, event); });
+  storageUninstallSelect.addEventListener("change", syncStorageUninstallButton);
+  storageUninstallButton.addEventListener("click", openStorageUninstall);
 
   /* 卡片是 <a>，卸载入口在它内部：用捕获阶段先拦住，别让浏览器顺手导航走。 */
   gameGrid.addEventListener("click", function (event) {
@@ -2463,6 +2887,7 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
       gameCards().forEach(function (card) {
         syncUninstallEntry(card, statsById[card.dataset.gameId]);
       });
+      syncStorageUninstallEntry();
       return sessionIsLocal;
     });
     return sessionLocalPromise;
@@ -2748,6 +3173,9 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
   }
 
   function loadStats() {
+    statsLoaded = false;
+    statsLoadFailed = false;
+    syncStorageUninstallEntry();
     return fetch("/stats.json", { cache: "no-store" })
       .then(function (response) {
         if (!response.ok) throw new Error("stats " + response.status);
@@ -2760,6 +3188,9 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
           if (game && game.id) byId[game.id] = game;
         });
         statsById = byId;
+        statsLoaded = true;
+        statsLoadFailed = false;
+        syncStorageUninstallEntry();
 
         gameCards().forEach(function (card) {
           var stats = byId[card.dataset.gameId];
@@ -2788,6 +3219,9 @@ import { showLaunchNoticeOnce } from "./core/notice.js";
       })
       .catch(function () {
         statsById = {};
+        statsLoaded = true;
+        statsLoadFailed = true;
+        syncStorageUninstallEntry();
         gameCards().forEach(function (card) {
           renderCard(card, null, 0, "");
           renderGapFlag(card, null);

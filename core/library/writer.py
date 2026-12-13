@@ -148,6 +148,7 @@ class GenerationWriter:
         self._committed = False
         self._written: set[str] = set()
         self._staged_derived: set[str] = set()
+        self._staged_removals: set[str] = set()
         self._viewer_ext_file: LibraryFile | None = None
         self._known_files: dict[str, tuple[str, int]] | None = None
         self._written_digests: dict[str, tuple[str, int]] = {}
@@ -260,8 +261,20 @@ class GenerationWriter:
             or not re.fullmatch(r"g\d+", staged_generation)
             or record.get("index") != f"{self.game}/index/{staged_generation}.json"
             or not isinstance(record.get("files"), dict)
+            or not isinstance(record.get("remove", []), list)
         ):
             raise RuntimeError(f"派生暂存事务标记身份无效: {marker}")
+        removal_paths: list[tuple[str, Path]] = []
+        removal_relatives: set[str] = set()
+        for raw_relative in record.get("remove", []):
+            relative = self._validate_removal_path(raw_relative)
+            if relative in removal_relatives:
+                raise RuntimeError(f"派生删除路径重复: {relative}")
+            removal_relatives.add(relative)
+            target = self._target_path(relative)
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise RuntimeError(f"派生删除目标不是普通文件: {target}")
+            removal_paths.append((relative, target))
         current = manifest.read_manifest(self.library_root)
         active = next((item for item in (current.games if current else []) if item.id == self.game), None)
         if (
@@ -295,6 +308,10 @@ class GenerationWriter:
             expected_paths.add(relative)
             staged_files.append((source, target, relative, size, digest))
 
+        for relative, _target in removal_paths:
+            if relative in expected_paths:
+                raise RuntimeError(f"派生暂存路径同时登记为写入与删除: {relative}")
+
         actual_paths: set[str] = set()
         for source in sorted(self.derived_staging.rglob("*")):
             if source.is_symlink():
@@ -321,6 +338,9 @@ class GenerationWriter:
                 moved += 1
             elif not self._file_matches(target, expected_size, expected_digest):
                 raise RuntimeError(f"派生文件缺失或物化结果不符: {relative}")
+        for _relative, target in removal_paths:
+            if target.exists():
+                target.unlink()
         self._remove_derived_staging()
         self._touch_game_root()
         return moved
@@ -723,9 +743,27 @@ class GenerationWriter:
             or record.get("generation") != self.generation
             or record.get("index") != f"{self.game}/index/{self.generation}.json"
             or not isinstance(record.get("files"), dict)
+            or not isinstance(record.get("remove", []), list)
         ):
             raise RuntimeError(".next 事务标记身份无效")
+        for relative in record.get("remove", []):
+            self._validate_removal_path(relative)
+        if len(set(record.get("remove", []))) != len(record.get("remove", [])):
+            raise RuntimeError(".next 事务标记含重复派生删除路径")
+        if set(record.get("remove", [])).intersection(record["files"]):
+            raise RuntimeError("派生暂存路径同时登记为写入与删除")
         return record
+
+    @staticmethod
+    def _validate_removal_path(relative: Any) -> str:
+        """限制事务删除只作用于派生文档和观看分片。"""
+        try:
+            safe = paths.normalize_relative(relative)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"派生删除路径无效: {relative!r}") from exc
+        if safe != relative or safe.split("/", 1)[0] not in {"derived", "view"}:
+            raise RuntimeError(f"派生删除路径越界: {relative!r}")
+        return safe
 
     def _ensure_next_marker(self) -> None:
         """建立本次派生暂存的事务标记；已有标记时把文件表载入内存。"""
@@ -740,6 +778,7 @@ class GenerationWriter:
             if self._staged_records is None:
                 record = self._read_next_marker()
                 self._staged_records = dict(record["files"])
+                self._staged_removals = set(record.get("remove", []))
             return
         self._staged_records = {}
         self._flush_next_marker()
@@ -760,6 +799,7 @@ class GenerationWriter:
             "generation": self.generation,
             "index": f"{self.game}/index/{self.generation}.json",
             "files": self._staged_records,
+            "remove": sorted(self._staged_removals),
         }
         temporary = marker.with_name(f".{marker.name}.{uuid.uuid4().hex}{PART_SUFFIX}")
         try:
@@ -787,6 +827,8 @@ class GenerationWriter:
         if not isinstance(data, bytes):
             raise TypeError("派生文件内容必须是 bytes")
         safe_relative = paths.normalize_relative(relpath)
+        if safe_relative in self._staged_removals:
+            raise ValueError(f"派生路径同时登记为写入与删除: {safe_relative}")
         target = self._next_path(safe_relative)
         self._ensure_next_marker()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -810,6 +852,21 @@ class GenerationWriter:
         self._staged_derived.add(safe_relative)
         self._written_digests[safe_relative] = (digest, len(data))
         return LibraryFile(safe_relative, role, len(data), digest)
+
+    def remove_derived(self, paths_to_remove: list[str] | tuple[str, ...] | set[str]) -> None:
+        """登记提交后删除的派生文档或观看分片。"""
+        self._ensure_next_marker()
+        for raw_relative in paths_to_remove:
+            relative = self._validate_removal_path(raw_relative)
+            if relative in self._staged_derived:
+                raise ValueError(f"派生路径同时登记为写入与删除: {relative}")
+            if relative in self._staged_removals:
+                continue
+            target = self._target_path(relative)
+            if target.exists() and (target.is_symlink() or not target.is_file()):
+                raise ValueError(f"派生删除目标不是安全的普通文件: {target}")
+            self._staged_removals.add(relative)
+        self._report = None
 
     def add_view_shards(self, index: GenerationIndex) -> list[LibraryFile]:
         """把观看层分片写入 ``.next`` 暂存（``view/<kind>.json`` 与 ``view/index.json``）。
@@ -1043,6 +1100,13 @@ class GenerationWriter:
                     report.failures.append(f"观看扩展未被索引引用: {relpath}")
                 elif relpath.startswith("native-ui/"):
                     report.failures.append(f"原生 UI 文件未被索引引用: {relpath}")
+            for relative in sorted(self._staged_removals):
+                if relative in self._staged_derived:
+                    report.failures.append(f"派生路径同时登记为写入与删除: {relative}")
+                    continue
+                target = self._target_path(relative)
+                if target.is_symlink() or (target.exists() and not target.is_file()):
+                    report.failures.append(f"派生删除目标不安全: {relative}")
         report.ok = not report.failures
         self._report = report
         return report

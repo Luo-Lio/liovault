@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from core import identity
+from core import version as app_version
 from core.update.release import ReleaseCandidate, UpdateAsset, UpdateRelease
 from host.app_update import (
     _REQUIRED_SOURCE_FILES,
@@ -456,3 +457,62 @@ def test_rollback_without_backup_is_refused(tmp_path):
     with pytest.raises(AppUpdateError) as excinfo:
         service.rollback("rollback")
     assert excinfo.value.status == 409
+
+
+def _onedir_service(tmp_path, monkeypatch, layout):
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    exe = app_dir / "dsv.exe"
+    exe.write_bytes(b"MZold")
+    monkeypatch.setattr(app_version, "frozen_layout", lambda: layout)
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=app_dir,
+        kind="frozen",
+        version="0.7.22",
+        target_path=exe,
+        repo="",
+        spawn=lambda command, **kwargs: None,
+        shutdown=lambda: None,
+        restart_args=[str(exe), "serve"],
+    )
+    return service, app_dir
+
+
+def _onedir_zip_asset(payload):
+    return UpdateAsset(
+        name="liovault-0.7.23.zip",
+        sha256=hashlib.sha256(payload).hexdigest(),
+        size=len(payload),
+    )
+
+
+def test_prepare_install_onedir_zip_stages_directory(tmp_path, monkeypatch):
+    """文件夹安装收到 zip 程序包时解压成暂存目录并按目录名备份。"""
+    service, _app_dir = _onedir_service(tmp_path, monkeypatch, "onedir")
+    payload = _source_zip({"dsv.exe": b"MZnew", "_internal/base_library.zip": b"runtime"})
+    download = tmp_path / "download.zip"
+    download.write_bytes(payload)
+
+    staged, backup = service._prepare_install(
+        _release_candidate("frozen", payload), _onedir_zip_asset(payload), download
+    )
+
+    assert staged.is_dir()
+    assert (staged / "dsv.exe").is_file()
+    assert (staged / "_internal" / "base_library.zip").is_file()
+    assert backup.parent == tmp_path
+    assert backup.name.startswith("app.backup-")
+
+
+def test_prepare_install_onedir_zip_refused_for_onefile_layout(tmp_path, monkeypatch):
+    """单文件安装拒绝文件夹程序包,首次迁移必须手动安装。"""
+    service, _app_dir = _onedir_service(tmp_path, monkeypatch, "onefile")
+    payload = _source_zip({"dsv.exe": b"MZnew"})
+    download = tmp_path / "download.zip"
+    download.write_bytes(payload)
+
+    with pytest.raises(AppUpdateError, match="手动安装文件夹版"):
+        service._prepare_install(
+            _release_candidate("frozen", payload), _onedir_zip_asset(payload), download
+        )

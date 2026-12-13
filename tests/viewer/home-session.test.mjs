@@ -20,7 +20,8 @@ test('主页:管理入口先隐藏,非本机显示退出', () => {
   assert.match(js, /if \(addButton\) addButton\.hidden = !sessionIsLocal;/u)
   assert.match(js, /if \(taskButton\) taskButton\.hidden = !sessionIsLocal;/u)
   assert.match(js, /root\.dataset\.remote = sessionIsLocal \? "0" : "1";/u)
-  assert.match(js, /var show = sessionIsLocal &&[\s\S]*?stats\.available === true;/u)
+  assert.match(js, /function isUninstallEligible\(card, stats\) \{[\s\S]*?stats\.available === true;/u)
+  assert.match(js, /var show = isUninstallEligible\(card, stats\);/u)
   assert.match(js, /if \(sessionIsLocal && IMPORT_GAMES\[app\.id\]\)/u)
   assert.match(js, /function cancelTask\(id, button\) \{\s*if \(!sessionIsLocal\) return;/u)
   assert.match(css, /@media \(max-width: 640px\)[\s\S]*?\.nav-item#navLogout \{[^}]*font-size: 12\.5px;/u)
@@ -78,6 +79,7 @@ test('主页:会话判定复用同一请求,仅明确的本机会话显示管理
       gameCards: () => [card],
       statsById: { game: stats },
       syncUninstallEntry: (entry, value) => uninstallCalls.push([entry, value]),
+      syncStorageUninstallEntry() {},
       fetch: async (url, options) => {
         requests.push({ url, options })
         if (scenario.networkError) throw new Error('网络失败')

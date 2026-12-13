@@ -28,6 +28,8 @@ def dispatch(ctx: ApiContext) -> ApiResult:
         return auth.handle(ctx)
     if name == "library":
         return library.handle(ctx)
+    if name == "repair":
+        return library.handle_repair(ctx)
     if name == "logs" and len(segments) == 3 and param == "tail":
         return system.logs(ctx)
     if name == "panel" and param == "info" and len(segments) == 3:
