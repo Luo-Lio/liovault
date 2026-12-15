@@ -91,7 +91,7 @@ helper 重启服务时保留启动时的当前工作目录。源码态常用相�
 
 ## 游戏更新
 
-游戏更新通过现有采集任务队列执行。更新入口是各游戏页的更新坞与本游戏任务列表；主页「添加游戏」提交首次安装，不提交更新任务。更新坞只提交 `mode`，不自行拼下载范围。插件的 update provider 可以声明自己的更新范围，当前示例都提供 `light`（基础资料）与 `full`（完整资源）两种范围：`light` 在服务启动时自动执行，只取角色头像、名字与剧情列表所需的最小资源；剧情视频、立绘原图与语音留给用户按需下载。更新任务带 `action="update"` 与 `update_mode`；声明通用下载清单的插件先刷新清单再按范围采集，声明 `run_update_task` 的插件由自己的 runner 取回并建库（例如 Aoharu）。`light` 允许带分组、分区、类别与前缀；`full` 是全范围：不限制分组、分区、类别与前缀，`limit=0`、`quality=all`、`layer=all`、`allow_version_change=true`。这样完整更新不依赖上一次的任务选择，基础资料更新也不会重复下载已有的大资源。
+游戏更新通过现有采集任务队列执行。更新入口是各游戏页的更新坞与本游戏任务列表；主页「添加游戏」提交首次安装，不提交更新任务。更新坞只提交 `mode`，不自行拼下载范围。插件的 update provider 可以声明自己的更新范围，当前示例都提供 `light`（基础资料）与 `full`（完整资源）两种范围：`light` 在服务启动时自动执行，只取角色头像、名字与剧情列表所需的最小资源；剧情视频、立绘原图与语音留给用户按需下载。更新任务带 `action="update"` 与 `update_mode`；声明通用下载清单的插件先刷新清单再按范围采集，声明 `run_update_task` 的插件由自己的 runner 取回并建库（例如 Aoharu）。`light` 允许带分组、分区、类别、前缀与候选组 `alternatives`（每组是若干「且」条件，组间取并集，再与顶层条件取交集）；`full` 是全范围：不限制分组、分区、类别、前缀与候选组，`limit=0`、`quality=all`、`layer=all`、`allow_version_change=true`。这样完整更新不依赖上一次的任务选择，基础资料更新也不会重复下载已有的大资源。
 
 首次安装使用 `action="install"`，与更新的区别有两处：不要求本机事先存在下载清单，任务自己刷新官方清单；不允许 `partial_downloads`，坏包不能发布成残缺的首代。有通用下载清单的插件先刷新清单再全范围采集；没有通用清单的插件走自己的取回流程，例如 Aoharu 在空库时从默认 `appv111` 向上找到首个可用版本，再探测最新版本并以空历史发布第一代。已安装后再跑 `light` 或 `batch` 仍要求现有代际，不会被当成首次安装。
 
@@ -131,7 +131,7 @@ Aoharu 没有通用下载清单，任务直接探测官方 `appv`，按资源族
 
 刷新清单任务可以取消：opener 按 256 KiB 分块读取，并在块间检查取消请求，任务进入 `cancelled` 后不再等网络读完。插件自带的清单刷新也要用同一包装；DOTABYSS 的插件 TLS opener 已接入，通用路径与插件路径的行为一致。
 
-清单刷新完成后，若新清单的 `source_asset_version` 与 `catalog_hash` 和当前激活索引一致，主程序会用索引的 `source_bundles` 回填清单缺失的 `bytes` 与 `sha256`。DOTABYSS 的插件刷新只重建资源地址，catalog 本身不带摘要；没有这一步，规则版本升级也会被增量复用判定为整库换包。回填只在身份完全一致时发生，来源变化仍按新包重新计算。
+清单刷新完成后，主程序会用当前激活索引的 `source_bundles` 按 bundle 名回填清单缺失的 `bytes` 与 `sha256`，不再要求索引与本次官方清单同版本。bundle 名是内容寻址的 32 位十六进制，同名包的旧摘要可跨版本沿用；补入的引用带 `sha256Inherited`，表示摘要来自上一版本而不是本次官方清单。DOTABYSS 的插件刷新只重建资源地址，catalog 本身不带摘要；没有这一步，规则版本升级也会被增量复用判定为整库换包。旧下载清单里的实测摘要同样按包名继承并带这个标记。
 
 下载清单带 `rules_version`，记录分类、条目投影与跳过规则的版本。官方版本没变但规则版本落后时，刷新清单会重新解析 catalog 并重投影条目，而不是沿用旧清单；同版本下条目集合或 `skipped_keys` 变化同样触发重写，返回值写明「清单已重建」。下一次更新任务开始时也会先完成这次重投影。TSKX 的 `Shaders` 段在公开 CDN 没有可下载包，请求返回 403，分类器直接跳过 `Assets/Shaders/` 与 `Assets/AssetBundles/Shaders/`，清单不再引用这些包。`Assets/AssetBundles/Sprites/` 下的商店、横幅、推荐、扭蛋、登录奖励、活动入口等游戏原生界面贴图同样跳过；查看器自绘界面，不需要这些素材。DOTABYSS 的 `rules_version` 为 4，用于把官方目录领先于本机主数据的新剧情脚本纳入清单，不再用旧主数据过滤；前一版 3 已把新角色剧情脚本与官方语音组纳入清单，并把 Spine 键改由公开 WebGL 补充目录提供。更新中心读清单头的这个字段，旧清单即使资源版本相同也会标成陈旧。
 
@@ -161,7 +161,7 @@ DOTABYSS 的 seed 另把 `Novel.unity` 场景条目的 93 个界面文件随包�
 | Aoharu | 剧情、卡片、スチル | 每个分类一个 `update_mode="batch"` 任务，按当前已安装 `appv` 补全，不探测新版本 |
 | DOTABYSS | 立绘、语音、剧情、仅 R18 | 仅 R18 是剧情下的子项。立绘取 `CharaStand` 变体与 Live2D 模型；语音按九位立绘 id 前缀归组；剧情包含 `hmn_`、`men_` 与 `hmr_`，与仅 R18 合并成一个 `story_keys` 任务，由服务端展开脚本、语音、背景、立绘、音效、背景音、演出特效与 Live2D 依赖。剧情页另有「下载本章」，直接提交该章全部 `story_keys`；按需任务带 `allow_version_change: true`，整包刷新清单后仍按同一来源局部合并 |
 
-Aoharu 的 batch payload 形如 `{"game":"aoharu","action":"update","update_mode":"batch","selection":{"characters":["yui"],"categories":["story"]},"limit":0,"quality":"all","layer":"all","allow_version_change":true}`。`selection` 只允许 `characters` 与 `categories` 两个键，角色键和分类值都去重保序；剧情连带场景片段、封面与固定语音，卡片和スチル各带原图与缩略图；两个文本包始终保留，建库用 `merge=True` 保留未选中的旧条目。DOTABYSS 的剧情任务形如 `{"game":"dotabyss","story_keys":["hmn_...","men_...","hmr_..."],"limit":0,"quality":"all","layer":"all"}`，`story_keys` 只用于普通采集，不能与 `groups`、`sections`、`kinds` 或 `prefixes` 混用；服务端从本机派生程序展开脚本、语音、背景音与 Live2D 依赖，并把范围改成精确 key 选择。立绘与语音仍走通用 `groups` payload。
+Aoharu 的 batch payload 形如 `{"game":"aoharu","action":"update","update_mode":"batch","selection":{"characters":["yui"],"categories":["story"]},"limit":0,"quality":"all","layer":"all","allow_version_change":true}`。`selection` 只允许 `characters` 与 `categories` 两个键，角色键和分类值都去重保序；剧情连带场景片段、封面与固定语音，卡片和スチル各带原图与缩略图；两个文本包始终保留，建库用 `merge=True` 保留未选中的旧条目。DOTABYSS 的剧情任务形如 `{"game":"dotabyss","story_keys":["hmn_...","men_...","hmr_..."],"limit":0,"quality":"all","layer":"all"}`，`story_keys` 只用于普通采集，不能与 `groups`、`sections`、`kinds`、`prefixes` 或 `alternatives` 混用；服务端从本机派生程序展开脚本、语音、背景音与 Live2D 依赖，并把范围改成精确 key 选择。立绘与语音仍走通用 `groups` payload。
 
 ### 选择性删除
 
@@ -169,21 +169,23 @@ Aoharu 的 batch payload 形如 `{"game":"aoharu","action":"update","update_mode
 
 删除任务在同游戏写锁内重建索引与派生目录，依赖已删条目的使用方一并移除；共享依赖仍被存活条目引用时保留。检查通过后发布新代际，`.next/.transaction.json` 记录提交后要删除的派生路径，重启恢复会幂等重放。过滤后仍有 overlay 时跳过旧代际 GC，避免回收增量目录继续引用的资源。整游戏删除继续使用卸载接口，不通过选择性删除任务。
 
+重建出的派生文档按插件能力校验身份：只有声明 `require_derived_identity` 的插件（如 DOTABYSS）要求每份 JSON 带 `schema`、`game`、`generation`、`source` 与 `source_mode`；TSKX 等插件的 `book.json`、`story.json` 只有 `schema` 与 `source`，不因缺这些字段失败。与采集路径同一口径。
+
 TSKX 动画只包括角色详情页已有、能确认单位归属的 HighQuality 骨架：`Cutin/Characters/HighQuality/{general,adult}/<unit>/bc_<unit>` 与 `ex_<unit>`，以及 `GachaCharaAnim/HighQuality/{general,adult}/tf_<unit>/` 下的抽卡/变身骨架；`layer="all"` 同时覆盖一般与成人层。不纳入无法确认角色归属的影片或通用特效。语音、立绘、剧情与动画各自生成分类 payload，不能把不同类别的 `kinds`、`groups` 或 `prefixes` 混进同一个普通 payload，因为采集范围条件会相交筛选。一个游戏同时只允许一个活动任务；前一任务未进入终态前再次 `POST /api/tasks` 会返回 409，页面必须等待后再提交下一类，不能快速连发。
 
 TSKX 剧情按章节 bundle 下载，`chapterStoryPayload` 处理单章，`chaptersStoryPayload` 可把多个 `{asset|id, assets}` 章节及其场景素材组去重后合成单一 payload；合并后的活动类别走这条通道整类下载。章节 `assets` 的 `bg`、`bgm`、`se`、`ui`、`cutin`、`still` 与 `chara` 会并入，语音与背景语音不随剧情任务下载，由角色语音入口单独提交；活动行的 `parts` 保留每个 `chapterAsset` 自己的素材组，整类下载不会退化成只发章节包。每章仍是整包，包内的 R18 话不能单独剥离；「整章剧情」与「仅 R18」提交同一份章节包和场景素材，包内同时可能含普通话。单一 payload 超过 64 KiB 时由页面处理服务端拒绝。
 
 勾「仅 R18」时只列出确实有 R18 话、且 R18 场景素材尚未齐全的角色，界面注明下载的是整章且包内可能含普通话；已下载的语音、立绘、剧情、R18 与动画在批量弹层禁用，全选与提交前过滤都会跳过这些项。查看层不再保存 `sk-r18-only` 筛选，R18 只作为下载范围。筛选只影响观看，不改库文件。
 
-走通用清单的插件先刷新官方下载清单，再按范围采集；刷新阶段不发进度事件，避免一次性的清单事件把整体进度顶到接近完成再回落。基础资料更新只取刷新总览所需的最小资源，例如 TSKX 取角色头像与剧情章节脚本，DOTABYSS 取 `icon`、`story-script` 与 `story-s` 三个资源段。
+走通用清单的插件先刷新官方下载清单，再按范围采集；刷新阶段不发进度事件，避免一次性的清单事件把整体进度顶到接近完成再回落。一次更新任务里的下载清单只解析一次，解析结果同时交给模块装配与采集流水线，`build_collect_module` 钩子接受 `document` 参数时直接复用，不再各自读盘。基础资料更新只取刷新总览所需的最小资源，例如 TSKX 取观看层实际使用的角色头像前缀与剧情章节脚本，DOTABYSS 取 `story-script`、`story-s` 两段与角色图标前缀。
 
-更新任务允许单个包失败。下载阶段任何包报错时只记录错误，相关条目沿用上一代数据，其余已经下载的条目照常导出并发布；发布消息与进度会写明失败包数和跳过条目数。首次采集与整代重建仍然要求全部成功，不会带着缺口建立第一代。官方在同一 bundle 名下重发内容、清单里的旧实测摘要不再匹配时，声明该能力的插件（DOTABYSS 官方取源）会在同一 URL 连续两次取到完全相同的字节且结构校验通过后接受该内容，实测摘要由采集回写清单；没有声明时仍按摘要不符直接失败。
+更新任务允许单个包失败。下载阶段任何包报错时只记录错误，相关条目沿用上一代数据，其余已经下载的条目照常导出并发布；发布消息与进度会写明失败包数和跳过条目数。首次采集与整代重建仍然要求全部成功，不会带着缺口建立第一代。带 `sha256Inherited` 的引用不传预期哈希，只做结构校验，官方在同一 bundle 名下重发内容时实测摘要由采集回写清单；本次官方清单自带的摘要仍严格比对，DOTABYSS 官方取源另有连续两次取到相同字节才接受重发内容的能力。
 
 TSKX 完整资源更新使用全范围官方清单。`unitResourceIds` 限定资源覆盖，收录服装还要核对同号官方单位记录或角色剧情章。派生 `book.json` 的 `source.officialUnitIds` 保存完整资源覆盖，空列表也算有效。没有当前有效覆盖时清除旧快照，不采信仅名册发现与明确 `not_in_catalog` 的行。生日、守护星和 CV 以官方图鉴为准，UnitLister 只补空字段。图鉴未收录、只以角色剧情章出现的新单位，角色名取该章编译程序里说话次数最多的人，角色号按单位号推导，图鉴语音从官方清单 `Sound/Voice/<单位>/` 生成：只取 `vo_c`，后缀名复用其他单位一致名称，未知后缀明确标为未命名，`vo_h`/`vo_z` 不进入图鉴列表。更新盘点报告的称号快照只供核对，不写角色派生数据。官方章节在本机未下载时仍可进入同代派生目录。章节标题从官方 bundle 编译解析，无法取得标题时显示待补全，不以资源 ID 代替标题。更新完成后，任务终态进度列出角色变化、剧情变化与未下载章节；页面只在更新任务首次转为成功时播报摘要，历史成功任务只显示摘要。
 
 Aoharu 没有下载清单，任务直接探测官方 `appv`，按资源族取回并重建完整代际或基础资料；网页任务不做 `catalog_sha256` 预比较，按本次取回结果重建代际，建库的 `skip_if_unchanged` 短路只保留给显式需要的调用方。批量模式不探测新版本，按当前已安装 `appv` 补全所选角色与分类。发布成功后按 `RETAINED_INDEX_VERSIONS` 回收旧索引与不再引用的资产，并清理非本次 `appv` 的源缓存。
 
-采集流水线沿用增量规则：包名与摘要一致、文件存在且大小相符的条目直接复用；新增或换包的条目才下载。本次范围之外的旧条目也并入新代际。TSKX 只有在 `source_asset_version` 与 `catalog_hash` 均匹配当前官方来源时，才从旧清单或当前代际 `source_bundles` 继承实测 SHA-256；来源身份变化时不复用旧摘要，以免同名但内容已变化的 bundle 被跳过。发布前的派生阶段会按当前索引重建 `book.json`、`story.json` 与 `derived/view/` 三份文档。TSKX 按前述单位证据重建服装目录，剧情按官方章节条目收录；打包快照时官方 `story/catalog.json` 出现的章节即使在 `libraryOnly` 里也保留为待下载，没有部号的主线章补进「其他章节」。剧情分集优先取编译程序的标题卡；事件章的程序没有标题卡时，沿用上一代由主表得到的分集与标题，避免轻量更新把整章目录清空。章节别名只关联正式单位，不另计服装。派生文档与索引同代发布。DOTABYSS 按官方 catalog 的 `UnitResourceAsset`、`CharaStand` 与 `CharaIcon` 枚举角色目录，已有立绘或图标、主数据尚未登记的新 art id 也建卡；官方目录里已登记、本代还没下载脚本的剧情先生成占位行，脚本下载后换成脚本标题与 `charaload` 角色名；没有主数据也没有上一代时同样按这条路径建目录，不再要求先有本机安装。DOTABYSS 的新增素材使用公开 WebGL 包的绝对地址，已有素材仍指向原来声明的 Windows 目录。采集完成后发布新代际并切换 `manifest.json` 指针。
+采集流水线沿用增量规则：包名与摘要一致、文件存在且大小相符的条目直接复用；新增或换包的条目才下载。本次范围之外的旧条目也并入新代际。TSKX 与 DOTABYSS 从旧清单或当前代际 `source_bundles` 按包名继承实测 SHA-256，官方版本变化时也继承，补入的引用标记 `sha256Inherited`。下载阶段对这类引用不把旧摘要当作官方承诺：缓存按清单版本做 HEAD 验鲜，官方同名重发时接受实测新哈希并回写清单，不再让任务失败。首次下载仍由结构校验兜底。发布前的派生阶段会按当前索引重建 `book.json`、`story.json` 与 `derived/view/` 三份文档。TSKX 按前述单位证据重建服装目录，剧情按官方章节条目收录；打包快照时官方 `story/catalog.json` 出现的章节即使在 `libraryOnly` 里也保留为待下载，没有部号的主线章补进「其他章节」。剧情分集优先取编译程序的标题卡；事件章的程序没有标题卡时，沿用上一代由主表得到的分集与标题，避免轻量更新把整章目录清空。章节别名只关联正式单位，不另计服装。派生文档与索引同代发布。DOTABYSS 按官方 catalog 的 `UnitResourceAsset`、`CharaStand` 与 `CharaIcon` 枚举角色目录，已有立绘或图标、主数据尚未登记的新 art id 也建卡；官方目录里已登记、本代还没下载脚本的剧情先生成占位行，脚本下载后换成脚本标题与 `charaload` 角色名；没有主数据也没有上一代时同样按这条路径建目录，不再要求先有本机安装。DOTABYSS 的新增素材使用公开 WebGL 包的绝对地址，已有素材仍指向原来声明的 Windows 目录。采集完成后发布新代际并切换 `manifest.json` 指针。
 
 发布与回收阶段复用刚写入并校验过的内存索引。`verify_staging` 一次遍历活树，登记普通文件的相对路径与字节数并拒绝符号链接，条目文件不再逐个解析路径；`manifest.commit` 不再把整份索引解析两遍。回收规划用同一次资产扫描结果核对保留索引的引用，不再逐文件 `stat`；采集主流程在游戏写锁内把刚生成的计划直接交给 `apply_gc`，不再重算整份计划。采集主流程还会把提交前刚完成的校验报告传给 `commit`。23 万条、160 MB 的代际不再因为提交和回收被反复解析或重扫。2026-12-02 把活树与资产扫描改为字符串前缀栈，跳过 `Path` 与 `relative_to` 的逐文件开销；TSKX 真库 212,577 个文件从 23.5 秒降到 14.3 秒。复用判定改为单次不跟随链接的 `os.stat`，仍逐文件核对存在与字节数。
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from collector.pipeline.derived import _stage_derived, _validate_derived_payloads
@@ -48,14 +48,27 @@ def apply_generation_artifacts(
     index: GenerationIndex,
     writer: GenerationWriter,
     previous_index: GenerationIndex | None,
+    chapters: Iterable[str] | None = None,
 ) -> list[IndexEntry]:
-    """调用模块的代际产物钩子，校验元数据并合并进候选索引。"""
+    """调用模块的代际产物钩子，校验元数据并合并进候选索引。
+
+    Args:
+        module: 游戏模块。
+        entries: 候选索引条目。
+        index: 候选代际索引。
+        writer: 代际写入事务。
+        previous_index: 上一代索引；首次采集为 ``None``。
+        chapters: 本次涉及的剧情章节；钩子接受时传入，用于只重编这些章节。
+    """
     build_generation_artifacts = getattr(module, "build_generation_artifacts", None)
     if not callable(build_generation_artifacts):
         return entries
-    artifacts = build_generation_artifacts(
-        index, writer.staging_dir, previous_index=previous_index
-    )
+    kwargs: dict[str, Any] = {"previous_index": previous_index}
+    if chapters is not None and _supports_keyword(
+        build_generation_artifacts, "chapters"
+    ):
+        kwargs["chapters"] = chapters
+    artifacts = build_generation_artifacts(index, writer.staging_dir, **kwargs)
     if not isinstance(artifacts, Mapping):
         raise ValueError("generation artifact hook 必须返回路径到产物的映射")
     replace_tags = getattr(module, "generation_artifact_replace_tags", ())

@@ -361,3 +361,53 @@ def test_gc_rejects_mismatched_active_index(tmp_path):
 
     with pytest.raises(GcError, match="活动索引身份"):
         plan_gc(tmp_path, "tskx", keep_index=0, active_index=stale)
+
+
+def test_trusted_gc_plans_by_index_diff_without_asset_scan(tmp_path, monkeypatch):
+    """受信模式按索引差集规划，不扫描整棵资产树。"""
+    _publish(tmp_path, "g0001", [("old.png", b"old")])
+    _publish(tmp_path, "g0002", [("current.png", b"current")])
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("受信模式不应扫描资产树")
+
+    monkeypatch.setattr(prune, "_scan_asset_files", _boom)
+
+    plan = plan_gc(tmp_path, "tskx", keep_index=0, trusted_indexes=True)
+
+    assert plan.indexes == ["tskx/index/g0001.json"]
+    assert len(plan.assets) == 1 and plan.assets[0].endswith("old.png")
+    apply_gc(tmp_path, plan, lock_held=True, trusted=True)
+    assert not (tmp_path / plan.assets[0]).exists()
+    assert next((tmp_path / "tskx" / "assets").rglob("current.png")).is_file()
+
+
+def test_trusted_gc_keeps_asset_shared_with_retained_index(tmp_path):
+    """差集回收不删仍被保留索引引用的资产。"""
+    _publish(tmp_path, "g0001", [("shared.png", b"shared")])
+    _publish(tmp_path, "g0002", [("shared.png", b"shared")])
+
+    plan = plan_gc(tmp_path, "tskx", keep_index=0, trusted_indexes=True)
+
+    assert plan.indexes == ["tskx/index/g0001.json"]
+    assert plan.assets == []
+
+
+def test_trusted_gc_reclaims_named_assets_unless_referenced(tmp_path):
+    """显式候选只在不再被保留索引引用时回收。"""
+    _publish(tmp_path, "g0001", [("active.png", b"active")])
+    orphan = tmp_path / "tskx" / "assets" / "other" / "orphan.bin"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_bytes(b"orphan")
+
+    plan = plan_gc(
+        tmp_path,
+        "tskx",
+        keep_index=0,
+        trusted_indexes=True,
+        reclaim_assets=["assets/other/orphan.bin"],
+    )
+
+    assert plan.assets == ["tskx/assets/other/orphan.bin"]
+    apply_gc(tmp_path, plan, lock_held=True, trusted=True)
+    assert not orphan.exists()

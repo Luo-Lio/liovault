@@ -12,6 +12,7 @@ from collector.pipeline import (
     DuplicateKeys,
     IndexMissing,
     Scope,
+    ScopeAlternative,
     _assemble_entries,
     _ensure_unique_keys,
     _export_selected_streaming,
@@ -26,8 +27,11 @@ from collector.pipeline import (
     atomic_write_json,
     collect,
     merge_bundle_measurements,
+    merge_index_measurements,
     publish_overlay_patch,
 )
+from collector.pipeline.download import _fetch_bundle_bytes
+from collector.pipeline.reuse import _reusable_entries
 from collector.unity import ExportResult
 from core.library import manifest
 from core.library.schema import GenerationIndex, IndexEntry, LibraryFile, SourceRef
@@ -112,6 +116,36 @@ def test_select_entries_group_section_or_is_preserved_before_kind_narrowing():
         Scope(groups=["g1"], sections=["stills"], kinds=["story"]),
     )
     assert {entry["key"] for entry in selected} == {"a-story", "b-story"}
+
+
+def test_select_entries_alternatives_are_union_of_and_groups():
+    """候选组之间取并集,每组内部取交集。"""
+    selected = _select_entries(
+        _scope_entries(),
+        Scope(alternatives=(
+            ScopeAlternative(sections=("stills",)),
+            ScopeAlternative(prefixes=("a-",)),
+        )),
+    )
+    assert {entry["key"] for entry in selected} == {"a-story", "a-bg", "b-story"}
+
+
+def test_select_entries_top_level_still_intersects_alternatives():
+    """顶层 kind 与候选组取交集,候选组不能放宽其他条件。"""
+    selected = _select_entries(
+        _scope_entries(),
+        Scope(
+            kinds=["story"],
+            alternatives=(ScopeAlternative(prefixes=("a-",)),),
+        ),
+    )
+    assert [entry["key"] for entry in selected] == ["a-story"]
+
+
+def test_scope_rejects_non_alternative_objects():
+    """alternatives 只接受 ScopeAlternative,不静默收下字典。"""
+    with pytest.raises(ValueError):
+        Scope(alternatives=({"sections": ["stills"]},))
 
 
 def test_select_entries_kind_comparison_is_case_insensitive():
@@ -750,6 +784,83 @@ def test_merge_bundle_measurements_ignores_invalid_previous_values():
     refs = [entry["bundle_refs"][0] for entry in document["entries"]]
     assert (refs[0]["bytes"], refs[0]["sha256"]) == (0, "a" * 64)
     assert refs[1]["sha256"] == ""
+
+
+def test_merge_bundle_measurements_marks_inherited_digests():
+    """跨版本补入的摘要要带标记,下载阶段据此接受官方重发的新哈希。"""
+    previous = _download_doc("a")
+    previous["entries"][0]["bundle_refs"][0].update(bytes=11, sha256="a" * 64)
+    document = _download_doc("a")
+
+    assert merge_bundle_measurements(previous, document, mark_inherited=True) == 1
+    ref = document["entries"][0]["bundle_refs"][0]
+    assert ref["sha256"] == "a" * 64
+    assert ref["sha256Inherited"] is True
+
+
+def test_merge_index_measurements_marks_inherited_digests():
+    """索引补摘要同样带继承标记。"""
+    index_document = {
+        "entries": [{"source_bundles": [{"name": "a", "sha256": "a" * 64}]}]
+    }
+    document = _download_doc("a")
+
+    assert merge_index_measurements(index_document, document, mark_inherited=True) == 1
+    ref = document["entries"][0]["bundle_refs"][0]
+    assert ref["sha256"] == "a" * 64
+    assert ref["sha256Inherited"] is True
+
+
+def test_write_back_bundle_refs_clears_inherited_mark(tmp_path):
+    """实测哈希回写后不再是继承值。"""
+    path = tmp_path / "tskx.download.json"
+    doc = _download_doc("a")
+    doc["entries"][0]["bundle_refs"][0].update(sha256="a" * 64, sha256Inherited=True)
+    atomic_write_json(path, doc)
+
+    _write_back_bundle_refs(doc, {"a": (11, "b" * 64)}, path)
+
+    assert doc["entries"][0]["bundle_refs"][0]["sha256"] == "b" * 64
+    assert "sha256Inherited" not in doc["entries"][0]["bundle_refs"][0]
+
+
+def test_fetch_bundle_drops_inherited_expected_hash(monkeypatch, tmp_path):
+    """继承摘要不能当作官方承诺;取包时按结构校验并接受实测哈希。"""
+    captured = {}
+
+    def fake_fetch(cdn, name, cache_dir, opener=None, expected_sha256=None, **kwargs):
+        captured["expected"] = expected_sha256
+        return b"UnityFS-bytes"
+
+    monkeypatch.setattr("collector.pipeline.download.fetch_bundle", fake_fetch)
+    ref = {"name": "a.bundle", "sha256": "a" * 64, "sha256Inherited": True}
+
+    raw = _fetch_bundle_bytes(
+        None, "https://cdn.invalid/", "a.bundle", ref, tmp_path, None, SourceRef("v2", "h2")
+    )
+
+    assert raw == b"UnityFS-bytes"
+    assert captured["expected"] is None
+
+
+def test_reusable_entries_accepts_inherited_digest(tmp_path):
+    """继承摘要与旧索引同名同摘要时条目可整条复用。"""
+    target = tmp_path / "assets" / "a.png"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"x")
+    old_entry = IndexEntry(
+        "k", "chara", "g", [], [LibraryFile("assets/a.png", "texture", 1, "h")],
+        [{"name": "a.bundle", "sha256": "a" * 64}], [], True, {},
+    )
+    old_index = GenerationIndex(1, "tskx", "g0001", SourceRef("v1", "h1"), [old_entry])
+    selected = [{
+        "key": "k", "role": "texture", "kind": "chara", "closure_issues": [],
+        "bundle_refs": [
+            {"name": "a.bundle", "sha256": "a" * 64, "sha256Inherited": True}
+        ],
+    }]
+
+    assert "k" in _reusable_entries(tmp_path, old_index, selected)
 
 
 def test_write_back_bundle_refs_is_atomic_and_leaves_no_temp_file(tmp_path):

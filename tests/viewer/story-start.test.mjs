@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { playerStartIndex } from '../../viewer/app/core/story-start.js'
+import { playerEpisodeRange, playerStartIndex } from '../../viewer/app/core/story-start.js'
 
 /** @param {object[]} instructions - 指令表。 @returns {{instructions: object[]}} 剧本程序。 */
 function program(instructions) {
@@ -176,4 +176,37 @@ test('起点:标题卡大小写与空白 title 都按实际字符串匹配，缺
   ]
   assert.equal(playerStartIndex(program(list), { title: '第二集' }), 0)
   assert.equal(playerStartIndex(program(list), { title: '第二集 ' }), 0)
+})
+
+test('集范围:从起点到本集第一个 endscenario 为止，不跨到下一集', () => {
+  const list = [
+    instruction('label', ['main00101']),
+    instruction('text', ['春', '第一集']),
+    instruction('endscenario'),
+    instruction('label', ['main00102']),
+    instruction('text', ['春', '第二集上半']),
+    instruction('endscenario'),
+    instruction('endscenario'),
+    instruction('label', ['main00103']),
+    instruction('text', ['春', '第三集']),
+    instruction('endscenario'),
+  ]
+
+  assert.deepEqual(playerEpisodeRange(program(list), 0), { start: 0, end: 2 })
+  assert.deepEqual(playerEpisodeRange(program(list), 3), { start: 3, end: 5 })
+  assert.deepEqual(playerEpisodeRange(program(list), 7), { start: 7, end: 9 })
+})
+
+test('集范围:没有 endscenario 时到指令表末尾，空程序或越界起点收敛', () => {
+  const list = [
+    instruction('bg', ['bg_1']),
+    instruction('text', ['春', '整章一集']),
+  ]
+
+  assert.deepEqual(playerEpisodeRange(program(list), 0), { start: 0, end: 2 })
+  assert.deepEqual(playerEpisodeRange(program(list), 1), { start: 1, end: 2 })
+  assert.deepEqual(playerEpisodeRange(program(list), 99), { start: 2, end: 2 })
+  assert.deepEqual(playerEpisodeRange(program(list), -3), { start: 0, end: 2 })
+  assert.deepEqual(playerEpisodeRange(null, 0), { start: 0, end: 0 })
+  assert.deepEqual(playerEpisodeRange({}, 4), { start: 0, end: 0 })
 })

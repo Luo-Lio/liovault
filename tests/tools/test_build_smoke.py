@@ -56,6 +56,8 @@ def test_build_command_collects_plugin_runtime_dependencies(tmp_path):
     assert ("--collect-all", "msgpack") in pairs
     assert ("--collect-all", "fmod_toolkit") in pairs
     assert ("--collect-all", "pyfmodex") in pairs
+    # 繁简转换的词典是 opencc 包内数据文件，只收模块会在冻结包里丢词典。
+    assert ("--collect-all", "opencc") in pairs
 
 
 def test_build_command_uses_windowed_subsystem(tmp_path):

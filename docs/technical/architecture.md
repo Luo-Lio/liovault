@@ -137,6 +137,8 @@ android -> viewer 静态文件和 host HTTP 契约
 
 各插件的播放页在地址带 `?debug=1` 时显示指令侧栏。TSKX 由共享 `viewer/app/core/adv-player.js` 的 `seek(index)` 静默重放，DOTABYSS 由插件内的调试模块把命令行换算成对白序号后调用 `engine.seek`。流畅模式共用 `viewer/app/core/playback-settings.js`，状态存 `localStorage` 的 `cg-smooth`；TSKX 降低 Spine 画布像素比例，DOTABYSS 降低 Live2D 像素预算并关闭泛光与色差。
 
+TSKX 的播放进度、句数统计与拖拽跳转只覆盖当前这一集：`viewer/app/core/story-start.js` 的 `playerStartIndex` 给出集起点，`playerEpisodeRange` 给出从集起点到首个 `endscenario`（不含）的半开区间；`seek(index)` 仍接收整章绝对下标。播放器起播语音与 BGM 分段音轨时，失败和结束回调都会核对对应音轨是否仍是当前音轨，避免 seek、换曲或销毁后旧回调改动状态或重新拉起循环音。
+
 ## 第三方运行时
 
 `/vendor/` 提供 Spine 与 Live2D 的浏览器运行时，由 `host/server/` 从 `vendor_root` 静态提供。`core.paths.default_vendor_root()` 按运行形态取目录：冻结态先找包内 `_MEIPASS/vendor`，再找当前工作目录的 `vendor/`；源码态先找 `LioVault/vendor/`，再找 `LioVault/` 同级的 `vendor/`。冻结 exe 与源码 zip 都内置 `vendor/`；源码仓库布局把它放在 `LioVault/` 同级，由 `tools/vendor_live2d.py` 生成 Live2D 部分，Spine 运行时按数据版本分开放：TSKX 的 4.0 骨架用 `vendor/spine/`，DOTABYSS 的 4.1 骨架用 `vendor/spine41/`。运行时缺失时页面按缺口处理，不回退到外网加载。

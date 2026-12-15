@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -59,6 +60,36 @@ def test_write_index_creates_versioned_file(tmp_path):
     assert index.generation == "g0007"
 
 
+def test_write_index_falls_back_when_hardlinks_unsupported(tmp_path, monkeypatch):
+    """文件系统不支持硬链接时索引仍以原子改名发布。"""
+    def boom(src, dst):
+        raise OSError(1, "Incorrect function")
+
+    monkeypatch.setattr("core.library.writer.os.link", boom)
+    writer = GenerationWriter(tmp_path, "tskx", "g0007")
+    writer.write_index(schema.SourceRef("v2", "h2"), [])
+
+    path = tmp_path / "tskx" / "index" / "g0007.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["generation"] == "g0007"
+    assert not list((tmp_path / "tskx").rglob("*.part"))
+
+
+def test_write_index_fallback_never_overwrites_racing_target(tmp_path, monkeypatch):
+    """硬链接失败后目标已被别人创建时保留原文件,不覆盖不可变索引。"""
+    writer = GenerationWriter(tmp_path, "tskx", "g0007")
+    target = tmp_path / "tskx" / "index" / "g0007.json"
+
+    def boom(src, dst):
+        Path(dst).write_text("other", encoding="utf-8")
+        raise OSError(1, "Incorrect function")
+
+    monkeypatch.setattr("core.library.writer.os.link", boom)
+    with pytest.raises(OSError):
+        writer.write_index(schema.SourceRef("v2", "h2"), [])
+    assert target.read_text(encoding="utf-8") == "other"
+    assert not list((tmp_path / "tskx").rglob("*.part"))
+
+
 def test_register_existing_index_reuses_parsed_index(tmp_path, monkeypatch):
     """登记旧索引时以传入对象建表，不再从磁盘重读活动索引。"""
     first = GenerationWriter(tmp_path, "tskx", "g0001")
@@ -73,6 +104,21 @@ def test_register_existing_index_reuses_parsed_index(tmp_path, monkeypatch):
     second.register_existing_index(index)
 
     assert second.add_file("bg", "texture", "x.png", b"data") == file
+
+
+def test_verify_staging_trusted_existing_skips_tree_scan(tmp_path, monkeypatch):
+    """受信模式复用已校验旧索引，不再遍历整棵活树。"""
+    writer = GenerationWriter(tmp_path, "tskx", "g0001")
+    file = writer.add_file("bg", "texture", "x.png", b"data")
+    index = writer.write_index(schema.SourceRef("v1", "h"), [_entry(file)])
+    writer.register_existing_index(index)
+
+    def _boom():
+        raise AssertionError("受信模式不应遍历整棵树")
+
+    monkeypatch.setattr(writer, "_scan_game_files", _boom)
+
+    assert writer.verify_staging(trusted_existing=True).ok
 
 
 def test_write_index_matches_schema_to_dict(tmp_path):

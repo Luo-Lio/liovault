@@ -5,6 +5,74 @@ from typing import Any
 
 
 @dataclass(frozen=True)
+class ScopeAlternative:
+    """一组「且」条件;多个候选之间取「或」。
+
+    每个字段为空时不限制该维度。``groups`` 与 ``sections`` 在候选内部取交集
+    (与 :class:`Scope` 顶层的组段 OR 语义不同),便于精确表达
+    「头像子前缀」或「若干剧情段」这类并集。
+
+    Args:
+        groups: 命中的资源组。
+        sections: 命中的资源段(比较时折叠大小写)。
+        kinds: 命中的条目 kind。
+        prefixes: 命中的资源键前缀。
+        keys: 命中的精确资源键。
+    """
+
+    groups: tuple[str, ...] = ()
+    sections: tuple[str, ...] = ()
+    kinds: tuple[str, ...] = ()
+    prefixes: tuple[str, ...] = ()
+    keys: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """校验各维度都是非空字符串元组。
+
+        Raises:
+            ValueError: 任一维度不是元组,或含空字符串、非字符串项。
+
+        复杂度:
+            时间 O(条件总数),空间 O(1)。
+        """
+        for name in ("groups", "sections", "kinds", "prefixes", "keys"):
+            values = getattr(self, name)
+            if not isinstance(values, tuple):
+                raise ValueError(f"alternatives.{name} 必须是字符串元组")
+            if any(not isinstance(item, str) or not item for item in values):
+                raise ValueError(f"alternatives.{name} 的每一项都必须是非空字符串")
+
+    def matches(self, *, group: str, section: str, kind: str, key: str) -> bool:
+        """条目是否命中这组条件(各维度取交集)。
+
+        Args:
+            group: 条目资源组。
+            section: 条目资源段(已折叠大小写)。
+            kind: 条目 kind(已折叠大小写)。
+            key: 资源键。
+
+        Returns:
+            bool: 所有已给出的维度都命中时为真。
+
+        复杂度:
+            时间 O(条件数),空间 O(条件数)。
+        """
+        return (
+            (not self.groups or group in self.groups)
+            and (
+                not self.sections
+                or any(section == item.lower() for item in self.sections)
+            )
+            and (
+                not self.kinds
+                or any(kind == item.lower() for item in self.kinds)
+            )
+            and (not self.prefixes or any(key.startswith(item) for item in self.prefixes))
+            and (not self.keys or key in self.keys)
+        )
+
+
+@dataclass(frozen=True)
 class Scope:
     """一次采集的范围与质量层筛选条件。
 
@@ -19,6 +87,7 @@ class Scope:
             取交集;按 ``str.startswith`` 判定(不做 glob、不折叠大小写),命中 0 条
             即空范围(不是错误)。
         keys: 命中的资源键；空元组不按键收窄。键之间取并集,并与其他范围条件取交集。
+        alternatives: 候选条件组；非空时条目必须命中至少一组,再与其余条件取交集。
     """
 
     groups: list[str] = field(default_factory=list)
@@ -29,6 +98,7 @@ class Scope:
     kinds: list[str] = field(default_factory=list)
     prefixes: tuple[str, ...] = ()
     keys: tuple[str, ...] = ()
+    alternatives: tuple[ScopeAlternative, ...] = ()
 
     def __post_init__(self) -> None:
         """校验 kind、前缀与精确键收窄条件,避免非法输入静默退化为全量采集。
@@ -53,6 +123,10 @@ class Scope:
             raise ValueError("keys 必须是字符串元组")
         if any(not isinstance(item, str) or not item for item in self.keys):
             raise ValueError("keys 的每一项都必须是非空字符串")
+        if not isinstance(self.alternatives, tuple) or any(
+            not isinstance(item, ScopeAlternative) for item in self.alternatives
+        ):
+            raise ValueError("alternatives 必须是 ScopeAlternative 元组")
 
 
 def _quality_matches(key: str, scope: Scope) -> bool:
@@ -84,8 +158,8 @@ def _is_full_scope(scope: Scope) -> bool:
         scope: 采集范围。
 
     Returns:
-        bool: 只有 groups/sections/kinds/prefixes/keys 均未收窄、limit=0、quality/layer
-        均为 ``all`` 时返回真。
+        bool: 只有 groups/sections/kinds/prefixes/keys/alternatives 均未收窄、
+        limit=0、quality/layer 均为 ``all`` 时返回真。
 
     复杂度:
         时间/空间 O(1)。
@@ -99,6 +173,7 @@ def _is_full_scope(scope: Scope) -> bool:
         and not scope.kinds
         and not scope.prefixes
         and not scope.keys
+        and not scope.alternatives
     )
 
 
@@ -137,7 +212,15 @@ def _select_entries(entries: list[dict[str, Any]], scope: Scope) -> list[dict[st
         prefix_hit = not scope.prefixes or any(key.startswith(item) for item in scope.prefixes)
         # 精确键之间取并集,再与组段、kind、前缀和质量层条件取交集。
         key_hit = not keys or key in keys
-        if in_scope and kind_hit and prefix_hit and key_hit and _quality_matches(key, scope):
+        # 候选组之间取并集,每组内部取交集;再与顶层条件取交集。
+        alternative_hit = not scope.alternatives or any(
+            item.matches(group=group, section=section, kind=kind, key=key)
+            for item in scope.alternatives
+        )
+        if (
+            in_scope and kind_hit and prefix_hit and key_hit
+            and alternative_hit and _quality_matches(key, scope)
+        ):
             candidates.append(entry)
     candidates.sort(key=lambda item: (
         str(item.get("section", "")), str(item.get("group", "")),

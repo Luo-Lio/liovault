@@ -20,7 +20,7 @@ from core.library.manifest import read_manifest
 from core.library.presentation import summarize_failures
 from core.library.prune import apply_gc, plan_gc
 from core.library.schema import SCHEMA, GenerationIndex
-from core.library.verify import verify_generation, verify_tree
+from core.library.verify import check_index_dependencies, verify_generation
 from core.library.writer import GenerationWriter
 from core.module import optional_capability
 
@@ -285,12 +285,16 @@ def delete_selected(
             )
             if not any(plan[field] for field in ("keys", "story_keys", "character_ids", "art_ids")):
                 raise ValueError("删除选择没有匹配到活动角色或剧情")
+            _notify(on_progress, "select", 1, 1, "活动代际校验通过，已展开删除计划")
 
             removed = _dependency_closure(old_index, set(plan["keys"]))
             effective_plan = {**plan, "keys": sorted(set(plan["keys"]) | removed)}
             entries = [entry for entry in old_index.entries if entry.key not in removed]
             generation = manifest.generation_id_next(root, game)
             writer = GenerationWriter(root, game, generation)
+            # 旧索引已在上面整代校验过；登记它的文件元数据，发布前校验就能复用
+            # 结论，不再对每个存活文件逐个 stat。
+            writer.register_existing_index(old_index)
             new_index = GenerationIndex(SCHEMA, game, generation, old_index.source, entries)
             writer.write_index(new_index.source, new_index.entries)
             staged_paths = {item.path for item in writer.add_view_shards(new_index)}
@@ -303,12 +307,21 @@ def delete_selected(
                 built = build_derived(new_index, game_root, partial=False)
             else:
                 built = build_derived(new_index, game_root)
-            payloads = _validate_derived_payloads(built, new_index, require_identity=True)
+            # 与采集路径同一口径:只有声明 require_derived_identity 的插件
+            # (例如 DOTABYSS)的派生文档才带完整 generation/source 身份;
+            # TSKX 等插件的 book.json/story.json 只有 schema 与 source。
+            require_identity = (
+                optional_capability(module, "require_derived_identity") is True
+            )
+            payloads = _validate_derived_payloads(
+                built, new_index, require_identity=require_identity
+            )
             filter_artifacts = optional_capability(module, "filter_delete_artifacts")
             if not callable(filter_artifacts):
                 raise ValueError(f"游戏 {game!r} 未提供 filter_delete_artifacts")
             payloads = _validate_derived_payloads(
-                filter_artifacts(payloads, effective_plan), new_index, require_identity=True
+                filter_artifacts(payloads, effective_plan), new_index,
+                require_identity=require_identity,
             )
             staged_paths.update(item.path for item in _stage_derived(writer, payloads))
 
@@ -336,17 +349,27 @@ def delete_selected(
                 for path in overlay_files
                 if path.replace("\\", "/").startswith("derived/")
             )
+            # 刚被移出 overlay 的按需素材不在任何索引里；差集回收不会自己发现
+            # 它们，显式列为可回收候选，仍被保留索引引用时 plan_gc 会跳过。
+            surviving_overlay = {
+                path.replace("\\", "/") for path in overlay_files
+            }
+            reclaim_assets = sorted({
+                path.replace("\\", "/")
+                for path in _overlay_file_paths(overlay)
+                if path.replace("\\", "/").startswith("assets/")
+                and path.replace("\\", "/") not in surviving_overlay
+            })
             obsolete = old_derived_files - staged_paths
             writer.remove_derived(sorted(obsolete))
             _notify(on_progress, "merge", 1, 1, f"删除 {len(removed)} 条索引资源并重建派生目录")
-            report = writer.verify_staging()
+            report = writer.verify_staging(trusted_existing=True)
             if not report.ok:
                 raise RuntimeError(
                     "资源删除发布前校验失败: " + summarize_failures(report.failures)
                 )
-            dependency_report = verify_tree(
-                game_root, game, generation, full=False, check_dependencies=True
-            )
+            # 依赖闭包只用内存索引判定，不再重解析索引、重走整棵树。
+            dependency_report = check_index_dependencies(new_index)
             if not dependency_report.ok:
                 raise RuntimeError(
                     "资源删除后的依赖闭包校验失败: "
@@ -356,22 +379,18 @@ def delete_selected(
             writer.commit(new_index, report=report)
             committed = True
             writer.materialize_derived()
+            _notify(on_progress, "publish", 1, 1, f"已提交代际 {generation}")
 
-            published = verify_generation(
-                root, game, generation, index=new_index, file_sizes=writer.scanned_files()
-            )
-            if not published.ok:
-                raise RuntimeError(
-                    "资源删除发布后校验失败: " + summarize_failures(published.failures)
-                )
             if prune_keep > 0:
+                _notify(on_progress, "prune", 1, 1, "回收旧代际")
                 gc_plan = plan_gc(
                     root, game, keep_index=prune_keep, active_index=new_index,
-                    asset_sizes=writer.scanned_files(),
                     extra_assets=[
                         path for path in overlay_files
                         if path.replace("\\", "/").startswith("assets/")
                     ],
+                    trusted_indexes=True,
+                    reclaim_assets=reclaim_assets,
                 )
                 apply_gc(root, gc_plan, lock_held=True, active_index=new_index, trusted=True)
             _notify(on_progress, "publish", 1, 1, f"已发布删除结果 {generation}")

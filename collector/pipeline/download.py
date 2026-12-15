@@ -47,16 +47,22 @@ def _fetch_bundle_bytes(
     复杂度:
         时间 O(bundle 字节数)，空间 O(bundle 字节数)。
     """
+    # 跨版本继承的摘要只用于增量复用判断，不是本次官方清单的承诺：
+    # 官方同名重发内容时必须接受实测新哈希，而不是让任务失败。
+    effective = dict(ref)
+    if effective.pop("sha256Inherited", False):
+        effective.pop("sha256", None)
     module_fetch = optional_capability(module, "fetch_bundle")
     if callable(module_fetch):
-        raw = module_fetch(ref, cache_dir=Path(cache_dir), source=source, opener=opener)
+        raw = module_fetch(effective, cache_dir=Path(cache_dir), source=source, opener=opener)
     else:
+        digest = effective.get("sha256")
         raw = fetch_bundle(
             cdn,
             name,
             cache_dir,
             opener=opener,
-            expected_sha256=str(ref.get("sha256")) or None,
+            expected_sha256=digest if isinstance(digest, str) and digest else None,
             catalog_version=source.asset_version,
         )
     if not isinstance(raw, bytes) or not raw:

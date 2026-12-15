@@ -132,6 +132,7 @@ exe 同目录有 `portable.txt` 时进入便携模式：`LOCALAPPDATA` 指到同
 - [资源包导入](docs/technical/resource-import.md)
 - [游戏插件](docs/technical/game-plugins.md)
 - [更新](docs/technical/updates.md)
+- [汉化与翻译源](docs/technical/translations.md)
 - [开发与验证](docs/technical/development.md)
 - [新增游戏](docs/technical/adding-a-game.md)
 

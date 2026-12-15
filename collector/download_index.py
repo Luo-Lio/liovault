@@ -71,7 +71,7 @@ _DOWNLOAD_INDEX_LOCK = threading.Lock()
 
 
 def merge_bundle_measurements(
-    previous: dict[str, Any], document: dict[str, Any]
+    previous: dict[str, Any], document: dict[str, Any], *, mark_inherited: bool = False
 ) -> int:
     """把旧下载清单里实测的包字节数与 SHA-256 补进新清单。
 
@@ -80,9 +80,14 @@ def merge_bundle_measurements(
     继承旧清单的实测值，仅填补新清单里仍为空的摘要，不覆盖已有值。索引回填
     可能只有摘要没有字节数，此时只继承 SHA-256；复用判定只比较包名与摘要。
 
+    ``mark_inherited=True`` 时给补入的引用加 ``sha256Inherited``，表示摘要来自
+    上一版本而不是本次官方清单。下载阶段对这些引用不做预期哈希校验，官方同名
+    重发内容时接受实测新哈希并回写清单。
+
     Args:
         previous: 旧下载清单对象。
         document: 待写入的新下载清单对象；函数就地修改它的 ``bundle_refs``。
+        mark_inherited: 是否标记补入的引用为跨版本继承。
 
     Returns:
         int: 实际补入的引用数量。
@@ -122,12 +127,14 @@ def merge_bundle_measurements(
             ref["sha256"] = digest
             if size is not None:
                 ref["bytes"] = size
+            if mark_inherited:
+                ref["sha256Inherited"] = True
             filled += 1
     return filled
 
 
 def merge_index_measurements(
-    index_document: dict[str, Any], document: dict[str, Any]
+    index_document: dict[str, Any], document: dict[str, Any], *, mark_inherited: bool = False
 ) -> int:
     """把当前代际索引记录的 bundle SHA-256 补进重建后的下载清单。
 
@@ -135,9 +142,13 @@ def merge_index_measurements(
     被手工替换过。索引里的 ``source_bundles`` 来自上一次成功采集，包名与
     SHA-256 仍是判断包未变化的可靠依据；索引没有包字节数，留空即可。
 
+    ``mark_inherited=True`` 时给补入的引用加 ``sha256Inherited``，语义同
+    :func:`merge_bundle_measurements`：官方同名重发时由下载阶段接受新哈希。
+
     Args:
         index_document: 当前激活代际的索引 JSON 对象。
         document: 待写入的新下载清单对象；函数就地修改它的 ``bundle_refs``。
+        mark_inherited: 是否标记补入的引用为跨版本继承。
 
     Returns:
         int: 实际补入的引用数量。
@@ -172,6 +183,8 @@ def merge_index_measurements(
             if digest is None:
                 continue
             ref["sha256"] = digest
+            if mark_inherited:
+                ref["sha256Inherited"] = True
             filled += 1
     return filled
 
@@ -228,4 +241,6 @@ def write_back_bundle_refs(
                     values = measured.get(str(ref.get("name", "")))
                     if values is not None:
                         ref["bytes"], ref["sha256"] = values
+                        # 已有实测值,不再是继承来的摘要。
+                        ref.pop("sha256Inherited", None)
         atomic_write_json(path, target)

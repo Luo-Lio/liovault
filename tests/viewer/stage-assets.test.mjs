@@ -186,6 +186,33 @@ test('立绘选择:多单位角色认不出的服装退回按名字选中的那�
   assert.match(hit.urls.skel, /ch_1001001_m1\.skel\.bytes$/u)
 })
 
+test('单位提示:同名多单位时只取当前单位,清除后回到按名字选中的那一套', () => {
+  const first = portrait('1117001', 'm1')
+  const second = portrait('1117002', 'm1')
+  const roles = [role('1117001', 'm1', first), role('1117002', 'm1', second)]
+  const index = {
+    entries: [first.skel, first.atlas, first.textures[0], second.skel, second.atlas, second.textures[0]],
+  }
+  const aliases = new Map([['1117001', 'ジュリエッテ'], ['1117002', 'ジュリエッテ']])
+  const resolver = assetResolver(index, '/lib/', { chara: { roles } }, new Map(), undefined, aliases)
+
+  resolver.setUnitHint('1117002')
+  assert.match(resolver.characterOf('ジュリエッテ-水着').urls.skel, /ch_1117002_m1\.skel\.bytes$/u)
+  resolver.setUnitHint('')
+  assert.match(resolver.characterOf('ジュリエッテ-水着').urls.skel, /ch_1117001_m1\.skel\.bytes$/u)
+})
+
+test('单位提示:当前单位没有立绘时不跨单位顶替', () => {
+  const first = portrait('1117001', 'm1')
+  const roles = [role('1117001', 'm1', first)]
+  const index = { entries: [first.skel, first.atlas, first.textures[0]] }
+  const aliases = new Map([['1117001', 'ジュリエッテ'], ['1117002', 'ジュリエッテ']])
+  const resolver = assetResolver(index, '/lib/', { chara: { roles } }, new Map(), undefined, aliases)
+
+  resolver.setUnitHint('1117002')
+  assert.equal(resolver.characterOf('ジュリエッテ-水着'), null)
+})
+
 test('官方名表:按表里的单位号与变体取骨架,覆盖多单位后缀猜测', () => {
   const first = portrait('1001001', 'm1')
   const second = portrait('1001002', 'm1')
@@ -270,6 +297,24 @@ test('说话人小像:按名字找图鉴缩略图,缺图返回 null', () => {
   assert.match(resolver.iconOf('閃-制服'), /Thumb_003\/chara_1046001_2_1\.png$/u)
   assert.equal(resolver.iconOf('名もなき群衆'), null)
   assert.equal(resolver.iconOf(''), null)
+})
+
+test('说话人小像:同名多单位时按单位提示取,清除后回到第一个单位', () => {
+  /** @param {string} key @returns {object} 图鉴图标条目。 */
+  const iconEntry = (key) => ({
+    key,
+    kind: 'icon',
+    files: [{ path: key.split('/').slice(-2).join('/'), role: 'texture', bytes: 1, sha256: 'a'.repeat(64) }],
+  })
+  const first = iconEntry('Assets/AssetBundles/Sprites/Chara/Thumb_001/chara_1117001_2_1.png')
+  const second = iconEntry('Assets/AssetBundles/Sprites/Chara/Thumb_001/chara_1117002_2_1.png')
+  const roles = [role('1117001', 'm1', null), role('1117002', 'm1', null)]
+  const aliases = new Map([['1117001', 'ジュリエッテ'], ['1117002', 'ジュリエッテ']])
+  const resolver = assetResolver({ entries: [first, second] }, '/lib/', { chara: { roles } }, new Map(), undefined, aliases)
+
+  assert.match(resolver.iconOf('ジュリエッテ-水着'), /chara_1117001_2_1\.png$/u)
+  resolver.setUnitHint('1117002')
+  assert.match(resolver.iconOf('ジュリエッテ-水着'), /chara_1117002_2_1\.png$/u)
 })
 
 /** @returns {object} 带特效文档与两张贴图的预制体条目。 */

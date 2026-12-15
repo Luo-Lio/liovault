@@ -23,11 +23,13 @@ from typing import Any
 from collector.download_index import (
     merge_bundle_measurements,
     merge_index_measurements,
+    read_download_index,
 )
 from collector.pipeline import (
     Cancelled,
     ProgressEvent,
     Scope,
+    ScopeAlternative,
     _overall_percent,
     collect,
 )
@@ -58,6 +60,7 @@ PAYLOAD_DEFAULTS: dict[str, Any] = {
     "sections": [],
     "kinds": [],
     "prefixes": [],
+    "alternatives": [],
     "limit": 1,
     "quality": "HighQuality",
     "layer": "general",
@@ -119,6 +122,48 @@ def _require_str_list(value: Any, name: str) -> list[str]:
         if not isinstance(item, str) or not item:
             raise ValueError(f"{name} 的每一项都必须是非空字符串")
     return list(value)
+
+
+def _require_alternatives(value: Any) -> list[dict[str, list[str]]]:
+    """校验候选条件组:非空对象列表,每项只含允许的字符串列表字段。
+
+    Args:
+        value: payload 里的 ``alternatives``。
+
+    Returns:
+        list[dict[str, list[str]]]: 归一化后的候选组(不共享入参可变状态)。
+
+    Raises:
+        ValueError: 不是列表、含非对象项、空对象、未知字段,或字段值不是
+            非空字符串列表;``prefixes`` 还必须以 ``Assets/`` 开头。
+
+    复杂度:
+        时间 O(候选组条件总数),空间 O(同阶)。
+    """
+    if not isinstance(value, list):
+        raise ValueError("alternatives 必须是对象列表")
+    allowed = {"groups", "sections", "kinds", "prefixes", "keys"}
+    result: list[dict[str, list[str]]] = []
+    for position, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise ValueError(f"alternatives[{position}] 必须是对象")
+        unknown = sorted(set(item) - allowed)
+        if unknown:
+            raise ValueError(f"alternatives[{position}] 含未知字段: {unknown}")
+        if not item:
+            raise ValueError(f"alternatives[{position}] 不能为空对象")
+        row: dict[str, list[str]] = {}
+        for name, raw in item.items():
+            values = _require_str_list(raw, f"alternatives[{position}].{name}")
+            if name == "prefixes":
+                for prefix in values:
+                    if not prefix.startswith("Assets/"):
+                        raise ValueError(
+                            f"alternatives[{position}].prefixes 必须以 Assets/ 开头: {prefix!r}"
+                        )
+            row[name] = values
+        result.append(row)
+    return result
 
 
 def _unique_nonempty_str_list(value: Any, name: str) -> list[str]:
@@ -184,6 +229,7 @@ def validate_payload(
     for prefix in prefixes:
         if not prefix.startswith("Assets/"):
             raise ValueError(f"prefixes 的每一项都必须以 Assets/ 开头: {prefix!r}")
+    alternatives = _require_alternatives(payload.get("alternatives", []))
     limit = payload.get("limit", PAYLOAD_DEFAULTS["limit"])
     # bool 是 int 的子类:显式排除,避免 True/False 被当成 1/0 通过。
     if isinstance(limit, bool) or not isinstance(limit, int):
@@ -296,8 +342,10 @@ def validate_payload(
             raise ValueError(f"游戏 {game!r} 不支持剧情选择采集")
         if action:
             raise ValueError("story_keys 只能用于普通采集,不能和 action 一起使用")
-        if groups or sections or kinds or prefixes:
-            raise ValueError("story_keys 不能和 groups/sections/kinds/prefixes 一起使用")
+        if groups or sections or kinds or prefixes or alternatives:
+            raise ValueError(
+                "story_keys 不能和 groups/sections/kinds/prefixes/alternatives 一起使用"
+            )
         if limit != 0 or quality != "all" or layer != "all":
             raise ValueError("story_keys 采集要求 limit=0、quality=all、layer=all")
     selection = None
@@ -314,6 +362,7 @@ def validate_payload(
         or sections
         or kinds
         or prefixes
+        or alternatives
         or limit != 0
         or quality != "all"
         or layer != "all"
@@ -332,6 +381,7 @@ def validate_payload(
         "sections": sections,
         "kinds": kinds,
         "prefixes": prefixes,
+        "alternatives": alternatives,
         "limit": limit,
         "quality": quality,
         "layer": layer,
@@ -444,6 +494,7 @@ def _collect_module(
     update_task: bool = False,
     *,
     plugins: Any | None = None,
+    document: dict[str, Any] | None = None,
 ) -> Any | None:
     """构造需要绑定快照的采集模块(DOTABYSS 这类),否则返回基础模块。
 
@@ -461,6 +512,7 @@ def _collect_module(
         cdn: CDN 根地址。
         update_task: 是否 TSKX 更新任务。
         plugins: 可选的插件管理器。
+        document: 已解析的下载清单；插件钩子接受时直接复用，不再读盘。
 
     Returns:
         Any | None: 绑定好的模块或基础模块;游戏没有入口时为 ``None``。
@@ -478,6 +530,8 @@ def _collect_module(
     kwargs = {"index_path": index_path, "cache_dir": cache_dir, "cdn": cdn}
     if optional_capability(entry, "collect_module_update_task") is True and update_task:
         kwargs["update_task"] = True
+    if document is not None and _accepts_keyword(builder, "document"):
+        kwargs["document"] = document
     return builder(**kwargs)
 
 
@@ -659,6 +713,16 @@ def make_runner(
             sections=list(payload.get("sections", [])),
             kinds=list(payload.get("kinds", [])),
             prefixes=tuple(payload.get("prefixes", [])),
+            alternatives=tuple(
+                ScopeAlternative(
+                    groups=tuple(item.get("groups", [])),
+                    sections=tuple(item.get("sections", [])),
+                    kinds=tuple(item.get("kinds", [])),
+                    prefixes=tuple(item.get("prefixes", [])),
+                    keys=tuple(item.get("keys", [])),
+                )
+                for item in payload.get("alternatives", [])
+            ),
             limit=int(payload.get("limit", PAYLOAD_DEFAULTS["limit"])),
             quality=str(payload.get("quality", PAYLOAD_DEFAULTS["quality"])),
             layer=str(payload.get("layer", PAYLOAD_DEFAULTS["layer"])),
@@ -716,6 +780,9 @@ def make_runner(
                         "select", 1, 1, message, percent=_overall_percent("select", 1, 1)
                     )
                 )
+        # 清单只读一次：模块装配与采集共用同一份解析结果。更新任务在这之前
+        # 刚刷新过清单，文件已经是最终版本；缺失时交给 collect 报原有错误。
+        document = read_download_index(task_index) if task_index.is_file() else None
         index = collect(
             library_root,
             game,
@@ -733,6 +800,7 @@ def make_runner(
             # 首次采集与整代重建仍由流水线要求全部成功。
             partial_downloads=action == "update",
             overlay=overlay,
+            document=document,
             module=_collect_module(
                 game,
                 Path(games_root),
@@ -740,6 +808,7 @@ def make_runner(
                 task_cache,
                 cdn_base,
                 action in {"update", "install"},
+                document=document,
                 **({"plugins": plugins} if plugins is not None else {}),
             ),
         )
@@ -849,24 +918,15 @@ def refresh_index_manifest(
             and isinstance(doc, dict)
             and isinstance(doc.get("entries"), list)
         ):
-            expected_version = str(doc.get("source_asset_version") or "")
-            expected_hash = str(doc.get("catalog_hash") or "")
-            if expected_version and expected_hash:
-                check_cancel()
-                indexed = _fill_index_digests(
-                    library_root,
-                    game,
-                    doc,
-                    expected_asset_version=expected_version,
-                    expected_catalog_hash=expected_hash,
-                )
-                if indexed:
-                    atomic_write_json(PathType(index_path), doc)
-                    if on_progress is not None and emit_progress:
-                        on_progress(ProgressEvent(
-                            "merge", 1, 1,
-                            f"从当前索引补入 {indexed} 个 bundle 的摘要",
-                        ))
+            check_cancel()
+            indexed = _fill_index_digests(library_root, game, doc)
+            if indexed:
+                atomic_write_json(PathType(index_path), doc)
+                if on_progress is not None and emit_progress:
+                    on_progress(ProgressEvent(
+                        "merge", 1, 1,
+                        f"从当前索引补入 {indexed} 个 bundle 的摘要",
+                    ))
         return conclusion
 
     if opener is None:
@@ -946,21 +1006,17 @@ def refresh_index_manifest(
             document = build_download_manifest(
                 snapshot, plan, getattr(plan, "skipped", 0)
             )
-            carried = (
-                merge_bundle_measurements(old_doc or {}, document)
-                if _same_download_identity(old_doc, official_identity)
-                and _same_download_identity(document, official_identity)
-                else 0
+            # 版本变化也继承旧摘要:包名是内容寻址的 32 位十六进制,
+            # 同名包只在官方重发时才会换内容;下载阶段对这些继承摘要
+            # 不做预期哈希校验,接受实测新哈希并回写。
+            carried = merge_bundle_measurements(
+                old_doc or {}, document, mark_inherited=True
             )
             if carried:
                 notify("merge", f"沿用 {carried} 个未变化 bundle 的摘要")
             if library_root is not None:
                 check_cancel()
-                indexed = _fill_index_digests(
-                    library_root, game, document,
-                    expected_asset_version=official,
-                    expected_catalog_hash=snapshot.get("hash_text"),
-                )
+                indexed = _fill_index_digests(library_root, game, document)
                 if indexed:
                     notify("merge", f"从当前索引补入 {indexed} 个 bundle 的摘要")
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -972,11 +1028,7 @@ def refresh_index_manifest(
         # 把 sha256/bytes 清空了。不补回来，下一次采集仍会把全部条目重新导出。
         check_cancel()
         repaired = (
-            _fill_index_digests(
-                library_root, game, old_doc,
-                expected_asset_version=official,
-                expected_catalog_hash=snapshot.get("hash_text"),
-            )
+            _fill_index_digests(library_root, game, old_doc)
             if isinstance(old_doc, dict) and library_root is not None
             else 0
         )
@@ -999,21 +1051,13 @@ def refresh_index_manifest(
     plan = plan_for_keys(catalog, keys)
     check_cancel()
     doc = build_download_manifest(snapshot, plan, getattr(plan, "skipped", 0))
-    carried = (
-        merge_bundle_measurements(old_doc or {}, doc)
-        if _same_download_identity(old_doc, official_identity)
-        and _same_download_identity(doc, official_identity)
-        else 0
-    )
+    # 同 :func:`merge_bundle_measurements` 的跨版本继承说明。
+    carried = merge_bundle_measurements(old_doc or {}, doc, mark_inherited=True)
     if carried:
         notify("merge", f"沿用 {carried} 个未变化 bundle 的摘要")
     if library_root is not None:
         check_cancel()
-        indexed = _fill_index_digests(
-            library_root, game, doc,
-            expected_asset_version=official,
-            expected_catalog_hash=snapshot.get("hash_text"),
-        )
+        indexed = _fill_index_digests(library_root, game, doc)
         if indexed:
             notify("merge", f"从当前索引补入 {indexed} 个 bundle 的摘要")
     check_cancel()
@@ -1086,22 +1130,18 @@ def _fill_index_digests(
     library_root: str | Path,
     game: str,
     document: dict[str, Any],
-    *,
-    expected_asset_version: str,
-    expected_catalog_hash: str,
 ) -> int:
-    """身份匹配的 active index 才能用 ``source_bundles`` 补全 SHA-256。
+    """用 active index 的 ``source_bundles`` 按包名补全下载清单 SHA-256。
 
     库未安装、清单不可读或索引损坏时返回 0；这是增量复用的优化，不应让
-    清单刷新本身失败。索引和目标下载清单都必须与本次官方的版本及 catalog hash
-    完全一致,否则不复用旧代际摘要。
+    清单刷新本身失败。索引与本次官方清单不必同版本：bundle 名是内容寻址的
+    32 位十六进制，同名包的旧摘要可跨版本沿用；补入的引用带
+    ``sha256Inherited``，官方同名重发时由下载阶段接受实测新哈希。
 
     Args:
         library_root: 资源库根目录。
         game: 单段游戏 ID。
         document: 下载清单对象；函数就地修改它的 ``bundle_refs``。
-        expected_asset_version: 本次官方清单的资源版本。
-        expected_catalog_hash: 本次官方清单的 catalog hash。
 
     Returns:
         int: 实际补入的引用数量。
@@ -1122,23 +1162,7 @@ def _fill_index_digests(
         return 0
     if not isinstance(index_doc, dict):
         return 0
-    expected_identity = {
-        "source_asset_version": expected_asset_version,
-        "catalog_hash": expected_catalog_hash,
-    }
-    source = index_doc.get("source")
-    if not isinstance(source, dict):
-        return 0
-    index_identity = {
-        "source_asset_version": source.get("asset_version"),
-        "catalog_hash": source.get("catalog_hash"),
-    }
-    if (
-        not _same_download_identity(document, expected_identity)
-        or not _same_download_identity(index_identity, expected_identity)
-    ):
-        return 0
-    return merge_index_measurements(index_doc, document)
+    return merge_index_measurements(index_doc, document, mark_inherited=True)
 
 
 def make_verify_fn(library_root: str | Path) -> Callable[[str], Any]:

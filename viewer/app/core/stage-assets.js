@@ -239,6 +239,9 @@ export function assetResolver(index, assetBase, catalog, titles, fetchImpl, alia
   }
   // 角色 key → atlas 判类结果,只判一次。
   const kindCache = new Map()
+  // 当前剧情/角色所属单位。设定后,同名角色的立绘只在这个单位里找,
+  // 找不到就缺件,不跨单位拿另一套服装顶替。
+  let unitHint = ''
 
   /** @param {string} name - 剧本显示名。@returns {{unit: string, variant: string}|null} 官方表命中。 */
   const officialOf = (name) => {
@@ -287,6 +290,28 @@ export function assetResolver(index, assetBase, catalog, titles, fetchImpl, alia
     const base = characterBaseName(name)
     const list = candidates.get(base)
     if (!list || list.length === 0) return null
+    // 已知当前单位时优先只在这个单位里找。同名角色常有多个服装单位,
+    // 不设限就会拿先选中的那套冒充当前角色(反馈里的"立绘不对")。
+    const hinted = unitHint
+      ? list.filter((item) => String(item.id) === String(unitHint))
+      : []
+    const hintedName = Boolean(unitHint) && String(aliasMap.get(unitHint) ?? '') === base
+    if (hinted.length || hintedName) {
+      const wanted = costumeVariant(name)
+      const portraits = hinted.filter((item) => item.portrait)
+      const selected = byName.get(base)
+      // 同一单位下还有战斗单位、角色卡、武器等骨架;立绘只认 prime 判过类的那套,
+      // 其次 m0/m1(每单位入库的两套立绘),不能按列表顺序随便取。
+      const role = (wanted ? portraits.find((item) => item.variant === wanted) : null)
+        ?? portraits.find((item) => item === selected)
+        ?? portraits.find((item) => item.variant === 'm0')
+        ?? portraits.find((item) => item.variant === 'm1')
+        ?? portraits[0]
+        ?? null
+      if (!role) return null
+      const urls = partUrls(role.portrait, assetBase)
+      return urls ? { urls, role } : null
+    }
     const suffix = costumeSuffix(name)
     const variant = costumeVariant(name)
     let role = null
@@ -341,12 +366,21 @@ export function assetResolver(index, assetBase, catalog, titles, fetchImpl, alia
   const iconOf = (name) => {
     const base = characterBaseName(name)
     const official = officialOf(name)
-    const cacheKey = official ? `unit:${official.unit}` : base
+    // 同一名字在不同单位提示下可能查到不同头像,缓存键带上提示,避免串用。
+    const cacheKey = official ? `unit:${official.unit}` : `${base}|${unitHint}`
     if (!cacheKey) return null
     if (iconCache.has(cacheKey)) return iconCache.get(cacheKey)
     let unitId = official?.unit ?? ''
     const list = candidates.get(base)
-    if (!unitId && list && list.length > 0) unitId = String(list[0].id)
+    if (!unitId && list && list.length > 0) {
+      const hinted = unitHint
+        ? list.find((item) => String(item.id) === String(unitHint))
+        : null
+      unitId = String((hinted ?? list[0]).id)
+    }
+    if (!unitId && unitHint && String(aliasMap.get(unitHint) ?? '') === base) {
+      unitId = String(unitHint)
+    }
     if (!unitId) {
       for (const [id, label] of aliasMap) {
         if (String(label) === base) { unitId = String(id); break }
@@ -442,6 +476,14 @@ export function assetResolver(index, assetBase, catalog, titles, fetchImpl, alia
     characterOf,
     iconOf,
     spineReady,
+    /**
+     * 设定当前剧情/角色所属单位；同名角色的立绘随后只在该单位里找。
+     * @param {string|number} value - 单位号；空值清除。
+     * @returns {void}
+     */
+    setUnitHint(value) {
+      unitHint = String(value ?? '').trim()
+    },
     /**
      * 提前把这一章要用到的角色定到"真正的立绘"那一套。
      *

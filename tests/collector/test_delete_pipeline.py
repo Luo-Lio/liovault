@@ -303,6 +303,46 @@ def test_delete_characters_publishes_filtered_generation(tmp_path):
     assert not (tmp_path / GAME / ".next").exists()
 
 
+def test_delete_accepts_plugin_without_derived_identity(tmp_path):
+    """未声明 require_derived_identity 的插件（如 TSKX）派生文档不必带身份字段。"""
+    _make_library(tmp_path)
+    module = _make_module()
+
+    def build_derived(index, generation_root, *, partial=False):
+        return {"book.json": _json_bytes({"schema": 1, "source": {}, "units": []})}
+
+    def filter_delete_artifacts(payloads, plan):
+        return dict(payloads)
+
+    module.build_derived = build_derived
+    module.filter_delete_artifacts = filter_delete_artifacts
+
+    generation = _delete(tmp_path, module, characters=["alice"])
+
+    assert generation == "g0002"
+    book = json.loads(
+        (tmp_path / GAME / "derived" / "book.json").read_text(encoding="utf-8")
+    )
+    assert book == {"schema": 1, "source": {}, "units": []}
+    assert read_manifest(tmp_path).games[0].generation == "g0002"
+
+
+def test_delete_requires_identity_when_plugin_declares_it(tmp_path):
+    """声明 require_derived_identity 的插件仍拒绝缺身份的派生文档。"""
+    _make_library(tmp_path)
+    module = _make_module()
+    module.require_derived_identity = True
+
+    def build_derived(index, generation_root, *, partial=False):
+        return {"book.json": _json_bytes({"schema": 1, "source": {}})}
+
+    module.build_derived = build_derived
+
+    with pytest.raises(ValueError, match="派生 JSON 身份与候选 generation 不匹配"):
+        _delete(tmp_path, module, characters=["alice"])
+    assert read_manifest(tmp_path).games[0].generation == "g0001"
+
+
 def test_delete_story_preserves_story_keys_plan_semantics(tmp_path):
     _make_library(tmp_path)
     module = _make_module()

@@ -1090,33 +1090,27 @@ class LibraryLocationService:
             for relative in directories:
                 (target / relative).mkdir(parents=True, exist_ok=True)
             copied_bytes = 0
+            copied_files = 0
             for copied_files, (relative, size) in enumerate(files.items(), start=1):
                 source_file = source / relative
                 target_file = target / relative
                 target_file.parent.mkdir(parents=True, exist_ok=True)
                 _copy_file(source_file, target_file)
+                # 边复制边核对目标字节数；目标由本进程新建，不再整树重扫一遍。
+                actual = os.stat(target_file, follow_symlinks=False).st_size
+                if actual != size:
+                    raise LibraryLocationError(
+                        500,
+                        f"迁移校验失败: {relative} 字节数不符(源 {size},目标 {actual})",
+                    )
                 copied_bytes += size
                 self._update_job(copiedBytes=copied_bytes, copiedFiles=copied_files)
 
             self._update_job(state="verifying")
-            target_files, _target_dirs = _scan_tree(target, on_reparse="fail")
-            if len(target_files) != len(files) or sum(target_files.values()) != total_bytes:
+            if copied_files != len(files) or copied_bytes != total_bytes:
                 raise LibraryLocationError(
                     500,
                     "迁移校验失败:文件数或总字节数与源库不一致",
-                )
-            if target_files != files:
-                missing = sorted(set(files) - set(target_files))[:5]
-                extra = sorted(set(target_files) - set(files))[:5]
-                detail = []
-                if missing:
-                    detail.append("缺少 " + ", ".join(missing))
-                if extra:
-                    detail.append("多出 " + ", ".join(extra))
-                raise LibraryLocationError(
-                    500,
-                    "迁移校验失败:相对路径集合不一致"
-                    + ("(" + ";".join(detail) + ")" if detail else ""),
                 )
             _validate_library_markers(target, status=500)
             self._switch_root(target)

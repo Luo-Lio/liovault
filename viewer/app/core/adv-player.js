@@ -18,6 +18,7 @@ import { paintNode, setNodeState } from './native-stage.js'
 import { characterBaseName } from './stage-assets.js'
 import { StoryParticles } from './story-particles.js'
 import { registerPausable } from './media-session.js'
+import { playerEpisodeRange } from './story-start.js'
 
 /** 按钮路径到行为的映射。路径都取自 native-ui 规格,不猜名字。 */
 const BUTTON_ACTIONS = new Map([
@@ -98,18 +99,20 @@ function lineSlot(doc, target) {
  * @param {{doc: Document, stage: HTMLElement, registry: Map<string, HTMLElement>, spec: object, program: object,
  *   backgroundOf: (name: string) => string|null, audioOf?: (name: string) => string|null,
  *   onStatus?: (text: string) => void, onLine?: (line: {speaker: string, text: string}) => void,
+ *   speakerLabel?: (speaker: string) => string,
  *   onCursor?: (index: number) => void,
  *   startAt?: number, autoStart?: boolean, onEnd?: (info: {auto: boolean, skip: boolean}) => void,
  *   titleBand?: {spec: object, base: string}|null}} options -
  *   播放依赖；startAt 是整章指令表里的起始下标，用于从选中单集开始；autoStart 表示打开即自动播放；
  *   onEnd 只在自动或跳过模式到达 endscenario 时调用，供上层续播下一集；
+ *   speakerLabel 只改名字的上屏与回想文本，立绘匹配仍用原文，缺省不转换；
  *   titleBand 是标题卡的派生规格({@link module:viewer/app/core/story.parseTitleBand} 的消费方)。
  * @returns {{advance: Function, seek: Function, pauseMedia: Function, resumeMedia: Function,
  *   isMediaPlaying: Function, destroy: Function, state: object}} 推进、定位、媒体暂停、清理函数与只读状态。
  */
 export function attachPlayer({
   doc, stage, registry, spec, program, backgroundOf, audioOf, assets, onStatus, onLine,
-  onCursor, startAt = 0, autoStart = false, onEnd = null, titleBand = null,
+  speakerLabel = null, onCursor, startAt = 0, autoStart = false, onEnd = null, titleBand = null,
 }) {
   const canvas = spec.canvas
   // 舞台根节点里先有原生 UI,再挂播放层。必须把立绘插到原生 UI 之前,
@@ -207,15 +210,11 @@ export function attachPlayer({
   }
   // 本集的"句"进度:从起点到本集第一个 endscenario 之间的文本行数。
   // 原始行号每张分镜表都从 1 重排,跨表会跳回小数字,看起来像卡住;句数在集内单调。
-  let segmentEnd = instructions.length
-  for (let index = state.cursor; index < instructions.length; index += 1) {
-    if (instructions[index].op === 'endscenario') {
-      segmentEnd = index
-      break
-    }
-  }
+  const episodeRange = playerEpisodeRange(program, state.cursor)
+  const segmentStart = episodeRange.start
+  const segmentEnd = episodeRange.end
   let totalTexts = 0
-  for (let index = state.cursor; index < segmentEnd; index += 1) {
+  for (let index = segmentStart; index < segmentEnd; index += 1) {
     const row = instructions[index]
     // 剧本里的空 text 行是"角色上台/换表情"的载体,不是台词,不该进句数统计。
     if (row.op === 'text' && storyText(argText(row.args, 1)).trim()) totalTexts += 1
@@ -1241,6 +1240,8 @@ export function attachPlayer({
       if (audio !== audioBgm && audio !== audioBgmIntro) return
       rampVolume(audio, bgmVolume(), fadeIn)
     }).catch(() => {
+      // 被 Seek 或换曲停掉的旧音轨起播被拒时,不能再接后续音轨或记缺件。
+      if (audio !== audioBgm && audio !== audioBgmIntro) return
       if (onFail) onFail()
       else miss(`BGM ${missingName}`)
     })
@@ -1278,12 +1279,14 @@ export function attachPlayer({
         const introAudio = audioBgmIntro
         audioBgmIntro.addEventListener('ended', () => {
           // 这条 intro 已被停掉或顶掉时,不要再把它对应的 loop 接上来。
-          if (audioBgmIntro !== introAudio) return
+          if (audioBgmIntro !== introAudio || audioBgm !== loopAudio) return
           audioBgmIntro = null
           startBgmAudio(loopAudio, 0, true, null, name)
         }, { once: true })
-        // intro 段本身不循环;播完由上面的事件接 loop。起播被拒时直接交给 loop。
+        // intro 段本身不循环;播完由上面的事件接 loop。起播被拒时直接交给 loop,
+        // 但只有这条 BGM 仍是当前曲目时才接,避免 seek 清掉后又留下无人跟踪的循环音。
         startBgmAudio(introAudio, fadeIn, false, () => {
+          if (audioBgm !== loopAudio) return
           if (audioBgmIntro === introAudio) audioBgmIntro = null
           startBgmAudio(loopAudio, 0, true, null, name)
         }, name)
@@ -1309,6 +1312,15 @@ export function attachPlayer({
   let audioBgSeName = ''
   let audioAmbience = null
 
+  /** 台词语音在播时把背景语音压低的系数;0.35 仍能听见环境声,又不盖住台词。 */
+  const BG_VOICE_DUCK = 0.35
+
+  /** @returns {number} 背景语音的目标音量;有台词语音时压低。 */
+  function bgVoiceVolume() {
+    const base = Math.min(1, Math.max(0, settings.voice * mix.voice))
+    return audioVoice ? base * BG_VOICE_DUCK : base
+  }
+
   /** @returns {void} 把设置与通道系数落到所有已存在的音频上。 */
   function applyVolumes() {
     const volume = (channel) => Math.min(1, Math.max(0, settings[channel] * mix[channel]))
@@ -1316,7 +1328,7 @@ export function attachPlayer({
     if (audioBgm && !ramps.has(audioBgm)) audioBgm.volume = volume('bgm')
     if (audioBgmIntro && !ramps.has(audioBgmIntro)) audioBgmIntro.volume = volume('bgm')
     if (audioVoice) audioVoice.volume = volume('voice')
-    if (audioBgVoice) audioBgVoice.volume = volume('voice')
+    if (audioBgVoice) audioBgVoice.volume = bgVoiceVolume()
     if (audioBgSe) audioBgSe.volume = volume('se')
     if (audioAmbience) audioAmbience.volume = volume('se')
     for (const item of seAudios) item.audio.volume = volume('se') * item.gain
@@ -1394,7 +1406,7 @@ export function attachPlayer({
       return
     }
     audioBgVoice = new Audio(url)
-    audioBgVoice.volume = Math.min(1, Math.max(0, settings.voice * mix.voice))
+    audioBgVoice.volume = bgVoiceVolume()
     audioBgVoice.play().catch(() => miss(`背景语音 ${name}`))
   }
 
@@ -1454,16 +1466,24 @@ export function attachPlayer({
     audio.volume = Math.min(1, Math.max(0, settings.voice * mix.voice))
     audioVoice = audio
     state.voicePlaying = true
+    // 台词开口时把背景语音压下去,结束后再恢复;不直接停掉循环环境声。
+    if (audioBgVoice) audioBgVoice.volume = bgVoiceVolume()
     audio.addEventListener('ended', () => {
-      if (audioVoice === audio) {
-        audioVoice = null
-        state.voicePlaying = false
-      }
+      // 已被换页或 Seek 顶掉的旧语音结束时,不能再去动当前语音的状态或续播。
+      if (audioVoice !== audio) return
+      audioVoice = null
+      state.voicePlaying = false
+      if (audioBgVoice) audioBgVoice.volume = bgVoiceVolume()
       // 自动播放以语音结束为界:语音没播完就翻页会盖住下一句。
       if (state.auto && typingDone) scheduleAuto(240)
     }, { once: true })
     audio.play().catch(() => {
+      // 被 Seek 停掉的语音会以 AbortError 拒绝;它不是当前语音时完全忽略,
+      // 否则会把新一句的语音状态清掉并提前排上自动推进。
+      if (audioVoice !== audio) return
+      audioVoice = null
       state.voicePlaying = false
+      if (audioBgVoice) audioBgVoice.volume = bgVoiceVolume()
       miss(`语音 ${name}`)
       // 浏览器拒绝播放或文件损坏时 ended 不会触发;自动模式要自己接回下一页。
       if (state.auto && typingDone) scheduleAuto(240)
@@ -1478,6 +1498,7 @@ export function attachPlayer({
       audioVoice = null
     }
     state.voicePlaying = false
+    if (audioBgVoice) audioBgVoice.volume = bgVoiceVolume()
   }
 
   // ---- 页面可见性 ----
@@ -1532,11 +1553,13 @@ export function attachPlayer({
 
   // ---- 台词 ----
   /**
-   * 写一句台词:名字、正文、回想。
-   * @param {(string|number)[]} args - text 指令参数表。@returns {string} 已上屏的正文。
+   * 写一句台词的说话人、回想与正文槽位;逐字显示由 text 指令在起播语音之后启动。
+   * @param {(string|number)[]} args - text 指令参数表。@returns {string} 本句正文。
    */
   function setLine(args) {
     const speaker = storyText(argText(args, 0))
+    // 只影响名字的显示文本;立绘、语音与回调仍按原文匹配。
+    const shownSpeaker = speakerLabel ? storyText(speakerLabel(speaker)) : speaker
     const line = storyText(argText(args, 1))
     const windowKind = argText(args, 15).trim().toLowerCase()
     useWindow(windowKind)
@@ -1545,18 +1568,15 @@ export function attachPlayer({
       if (windowNode) windowNode.hidden = false
     }
     if (nameSlot) {
-      nameSlot.parentElement.hidden = !speaker
-      nameSlot.textContent = speaker
+      nameSlot.parentElement.hidden = !shownSpeaker
+      nameSlot.textContent = shownSpeaker
     }
-    if (nameBg) nameBg.hidden = !speaker
+    if (nameBg) nameBg.hidden = !shownSpeaker
     setFaceIcon(speaker)
     if (!isSilent()) {
-      backlog.push({ speaker, text: line, voice: argText(args, 2), cursor: state.cursor })
+      backlog.push({ speaker: shownSpeaker, text: line, voice: argText(args, 2), cursor: state.cursor })
       onLine?.({ speaker, text: line })
     }
-    typeText(line, () => {
-      if (state.auto && !state.voicePlaying) scheduleAuto(autoDelay(line))
-    })
     return line
   }
 
@@ -1855,6 +1875,12 @@ export function attachPlayer({
       setOn(skipButton, state.skip)
       if (state.skip) {
         stopVoice()
+        // 快进期间不新起音效,已经在响的也一并收掉;否则穿过一整段 H 场景后,
+        // 循环呻吟会留在下一句台词底下。
+        stopBgVoice()
+        stopBgSe()
+        stopAmbience()
+        stopSe()
         // 先补全当前句,再让 tick 立刻从下一句开始跳。否则每次都要多等一拍,
         // 整章看起来像"卡住"而不是在快进。
         if (typing !== null) finishLine(backlog.at(-1)?.text ?? '')
@@ -2047,7 +2073,11 @@ export function attachPlayer({
     const stopAt = isSilent() && Number.isInteger(options.until)
       ? Math.max(0, Math.min(instructions.length, options.until))
       : instructions.length
+    let steps = 0
     while (state.cursor < stopAt) {
+      // 跳转可以向前也可以向后,坏脚本能构成环;按指令数的四倍留余量,超了就停,
+      // 免得静默重放或正常播放把页面卡死。
+      if (++steps > instructions.length * 4 + 1) break
       const instruction = instructions[state.cursor]
       state.cursor += 1
       if (!isSilent()) onCursor?.(state.cursor - 1)
@@ -2075,15 +2105,15 @@ export function attachPlayer({
         // Arg5=上一首的淡出秒数(空栏 0.2),Arg6=淡入秒数(空栏 0)。
         playBgm(argText(args, 0), argNumber(args, 5, 0), argNumber(args, 4, 0.2))
       } else if (op === 'stopbgm') stopBgm(argNumber(args, 5, 0.2))
-      else if (op === 'se') playSe(argText(args, 0), sePlan(args))
+      else if (op === 'se') { if (!state.skip) playSe(argText(args, 0), sePlan(args)) }
       else if (op === 'stopse') stopSe(argText(args, 0).trim(), argNumber(args, 5, 0.2))
-      else if (op === 'bgvoice') playBgVoice(argText(args, 0))
+      else if (op === 'bgvoice') { if (!state.skip) playBgVoice(argText(args, 0)) }
       else if (op === 'stopbgvoice') stopBgVoice()
-      else if (op === 'bgse') playBgSe(argText(args, 0), argText(args, 1))
+      else if (op === 'bgse') { if (!state.skip) playBgSe(argText(args, 0), argText(args, 1)) }
       else if (op === 'stopbgse') {
         const name = argText(args, 0).trim()
         if (!name || name === audioBgSeName) stopBgSe()
-      } else if (op === 'ambience') playAmbience(argText(args, 0))
+      } else if (op === 'ambience') { if (!state.skip) playAmbience(argText(args, 0)) }
       else if (op === 'stopambience') stopAmbience()
       else if (op === 'changesoundvolume') {
         const channel = argText(args, 0).trim().toLowerCase()
@@ -2134,7 +2164,8 @@ export function attachPlayer({
         if (match) flags.set(match[1], match[2].trim().toLowerCase() === 'true')
         else miss(`旗标 ${argText(args, 0).trim()}`)
       } else if (op === 'jump') {
-        if (isSilent()) continue
+        // 静默重放也要按真实路径走:条件跳转被忽略时,被跳过的分支里的背景、
+        // 角色与音频会被错误地应用,定位后的状态和当时不一致。
         const condition = argText(args, 1).trim()
         if (condition && flags.get(condition) !== true) continue
         const label = argText(args, 0).trim()
@@ -2175,8 +2206,12 @@ export function attachPlayer({
           // 骨架里没有这个动画名(素材版本不同)时退回重建。
         }
         const found = assets?.spriteOf?.(name)
-        if (!found) miss(`演出 ${name}`)
-        else {
+        if (!found) {
+          miss(`演出 ${name}`)
+          // 演出 CG 缺件时也要收起角色层:否则上一张立绘会留在画面上,
+          // 被当成这张 CG,看起来就像"放错了立绘"。
+          setEventMode(true)
+        } else {
           // 素材没入库时不收起角色层,免得留下一块空舞台。
           // 全幅演出会盖住整个舞台,上一场遗留的效果/前景片先收掉,别浮在 CG 上。
           clearSceneSprites(true)
@@ -2291,16 +2326,28 @@ export function attachPlayer({
           if (!offKey || characterBaseName(slot.name).toLowerCase() === offKey) fadeSlotOut(layer, characterFade)
         }
       } else if (op === 'text') {
+        const index = state.cursor - 1
         // 空正文的 text 行只是角色上台/换表情,不计入句数,也不抢标题卡的停留。
-        if (storyText(argText(args, 1)).trim()) state.spoken += 1
+        // 句数只统计当前集范围,静默重放越过前面几集时不能把它们算进来。
+        if (index >= segmentStart && index < segmentEnd && storyText(argText(args, 1)).trim()) state.spoken += 1
         clearTitleBand(240)
         placeCharacter(args)
         const line = setLine(args)
-        if (isSilent()) continue
+        if (isSilent()) {
+          typeText(line)
+          continue
+        }
         if (state.skip) {
           stopVoice()
           finishLine(line)
-        } else playVoice(argText(args, 2))
+        } else {
+          // 先起播语音再启动逐字:空正文的 typeText 会同步完成,若先启动逐字,
+          // 自动推进会在语音还没开始时排上定时器,刚开口的语音会被提前切掉。
+          playVoice(argText(args, 2))
+          typeText(line, () => {
+            if (state.auto && !state.voicePlaying) scheduleAuto(autoDelay(line))
+          })
+        }
         report()
         return
       } else if (op === 'selection') {
@@ -2390,6 +2437,9 @@ export function attachPlayer({
     onCursor?.(-1)
     // 循环音效不会自己结束,章节收尾统一停掉,免得留在下一集的舞台上。
     stopSe()
+    stopBgVoice()
+    stopBgSe()
+    stopAmbience()
     state.auto = false
     state.skip = false
     setOn(autoButton, false)
@@ -2488,8 +2538,8 @@ export function attachPlayer({
     if (isSilent()) return
     const parts = [`第 ${Math.min(state.spoken, totalTexts)} / ${totalTexts} 句`]
     if (extra) parts.push(extra)
-    if (state.auto) parts.push('自动播放中')
-    if (state.skip) parts.push('跳过中')
+    if (state.auto && !state.done) parts.push('自动播放中')
+    if (state.skip && !state.done) parts.push('跳过中')
     if (missing.size) parts.push(`缺素材:${[...missing].join('、')}`)
     if (unsupported.size) {
       const detail = [...unsupported.entries()].map(([op, count]) => `${op}×${count}`).join(' ')
@@ -2637,12 +2687,19 @@ export function attachPlayer({
     if (bgmRevisionBeforeAdvance === bgmRevision && replayBgm && !audioBgm && !audioBgmIntro) {
       playBgm(replayBgm)
     }
-    state.auto = autoBefore
-    state.skip = skipBefore
-    setOn(autoButton, autoBefore)
-    setOn(speedButton, skipBefore)
-    setOn(skipButton, skipBefore)
-    report()
+    // 目标行弹出选项时,showChoices 已经停掉连续模式;目标行就是 endscenario
+    // 时也已经结束本集。两种情况下都不能再用 seek 前的状态把自动/跳过重新打开。
+    // 但定位到指令表末尾(越过最后一条,例如 seek(length))沿用原行为保留状态。
+    const waitingChoice = Boolean(selectionNode && !selectionNode.hidden)
+    const pastEnd = target >= instructions.length
+    if (!waitingChoice && (!state.done || pastEnd)) {
+      state.auto = autoBefore
+      state.skip = skipBefore
+      setOn(autoButton, autoBefore)
+      setOn(speedButton, skipBefore)
+      setOn(skipButton, skipBefore)
+    }
+    report(state.done ? '本章结束' : waitingChoice ? '等待选择' : undefined)
   }
 
   // ---- 装配 ----

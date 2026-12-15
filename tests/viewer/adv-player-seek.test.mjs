@@ -249,6 +249,23 @@ test('seek(0):从指令表开头恢复并正常显示首句', () => {
   })
 })
 
+test('speakerLabel:只改名字显示,onLine 保留原文', () => {
+  withClock(({ frames }) => {
+    const { player, fixture: dom, lines } = createPlayer(
+      [instruction('text', ['春', '台词'], 1)],
+      { speakerLabel: (name) => (name === '春' ? '小春' : name) },
+    )
+
+    player.seek(0)
+    flushFrames(frames)
+
+    const nameSlot = dom.registry.get('MessageWindowManager/MessageWindow/RootChildren/NameText')
+    assert.equal(nameSlot.textContent, '小春')
+    assert.deepEqual(lines, [{ speaker: '春', text: '台词' }])
+    player.destroy()
+  })
+})
+
 test('seek 到中间:背景、精灵、旗标和先前台词状态被重建', () => {
   withClock(({ frames }) => {
     const { player, fixture: dom, lines } = createPlayer([
@@ -461,6 +478,36 @@ test('seek 重放旗标后从当前 Jump 正常走到目标 Label', () => {
   })
 })
 
+test('seek 重放时也走条件跳转,不执行被跳过的分支', () => {
+  withClock(({ frames }) => {
+    const { player, fixture: dom } = createPlayer([
+      instruction('param', ['opened=true'], 1),
+      instruction('jump', ['destination', 'opened'], 2),
+      instruction('bg', ['wrong'], 3),
+      instruction('label', ['destination'], 4),
+      instruction('text', ['春', '目标'], 5),
+    ])
+
+    player.seek(5)
+    flushFrames(frames)
+
+    const backgrounds = dom.stage.children.filter((node) => node.className === 'story-bg')
+    assert.equal(backgrounds.some((node) => String(node.style.backgroundImage).includes('wrong')), false)
+    player.destroy()
+  })
+})
+
+test('演出 CG 缺件时收起角色层,不把上一张立绘当成 CG', () => {
+  const { player, fixture: dom } = createPlayer([
+    instruction('bgevent', ['st_missing', '', '', '', '', '', '', 'cut_1'], 1),
+    instruction('waitinput', [], 2),
+  ], { startAt: 0 })
+
+  const charaLayer = dom.stage.children.find((node) => node.className === 'story-chara-layer')
+  assert.equal(charaLayer?.style.visibility, 'hidden')
+  player.destroy()
+})
+
 test('静默重放不启动计时器或逐字动画,auto 状态保持', () => {
   withClock(({ calls }) => {
     const { player } = createPlayer([
@@ -501,4 +548,192 @@ test('seek 后 advance 仍按手动推进规则完成当前句并进入下一句
     assert.equal(player.state.cursor, 2)
     player.destroy()
   })
+})
+
+test('seek 直接落到 endscenario 时保持本章结束,不重新打开自动模式', () => {
+  withClock(({ calls }) => {
+    const { player, statuses } = createPlayer([
+      instruction('text', ['春', '第一句']),
+      instruction('endscenario'),
+      instruction('text', ['夏', '下一集']),
+      instruction('endscenario'),
+    ], { startAt: 0 })
+
+    player.state.auto = true
+    player.state.skip = true
+    player.seek(1)
+    assert.equal(player.state.done, true)
+    assert.equal(player.state.auto, false)
+    assert.equal(player.state.skip, false)
+    assert.match(statuses.at(-1), /本章结束/u)
+    assert.doesNotMatch(statuses.at(-1), /自动播放中|跳过中/u)
+    assert.equal(calls.timeout, 0)
+    player.destroy()
+  })
+})
+
+test('集内句数:seek 越过前几集重放时不把别集的台词算进来', () => {
+  withClock(({ frames }) => {
+    const { player, statuses } = createPlayer([
+      instruction('bg', ['opening']),
+      instruction('text', ['春', '第一集台词']),
+      instruction('endscenario'),
+      instruction('bg', ['second']),
+      instruction('text', ['夏', '第二集第一句']),
+      instruction('text', ['秋', '第二集第二句']),
+      instruction('endscenario'),
+    ], { startAt: 3 })
+
+    assert.match(statuses.at(-1), /第 1 \/ 2 句/u)
+    player.seek(4)
+    flushFrames(frames)
+    assert.equal(player.state.spoken, 1)
+    assert.equal(player.state.cursor, 5)
+    assert.match(statuses.at(-1), /第 1 \/ 2 句/u)
+    player.destroy()
+  })
+})
+
+test('seek 打断起播中的旧语音后，旧语音的失败与结束回调不影响新语音', async () => {
+  const saved = {}
+  const timerNames = ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+    'requestAnimationFrame', 'cancelAnimationFrame', 'Audio']
+  for (const name of timerNames) saved[name] = Object.getOwnPropertyDescriptor(globalThis, name)
+  const timeouts = []
+  const frames = new Map()
+  let nextId = 0
+  globalThis.setTimeout = (callback, delay) => { timeouts.push({ callback, delay }); return ++nextId }
+  globalThis.clearTimeout = () => {}
+  globalThis.setInterval = () => ++nextId
+  globalThis.clearInterval = () => {}
+  globalThis.requestAnimationFrame = (callback) => { const id = ++nextId; frames.set(id, callback); return id }
+  globalThis.cancelAnimationFrame = (id) => frames.delete(id)
+  const audios = []
+  class PendingAudio {
+    constructor(src) {
+      this.src = src
+      this.volume = 1
+      this.paused = true
+      this.loop = false
+      this.listeners = new Map()
+      this.rejectPlay = null
+      audios.push(this)
+    }
+    addEventListener(type, callback) {
+      if (!this.listeners.has(type)) this.listeners.set(type, [])
+      this.listeners.get(type).push(callback)
+    }
+    play() {
+      this.paused = false
+      return new Promise((resolve, reject) => {
+        this.resolvePlay = resolve
+        this.rejectPlay = reject
+      })
+    }
+    pause() {
+      if (this.paused) return
+      this.paused = true
+      const reject = this.rejectPlay
+      this.rejectPlay = null
+      if (reject) reject(Object.assign(new Error('play interrupted'), { name: 'AbortError' }))
+    }
+    emit(type) {
+      for (const callback of this.listeners.get(type) ?? []) callback()
+    }
+  }
+  globalThis.Audio = PendingAudio
+  let player = null
+  try {
+    const { player: created, statuses } = createPlayer([
+      instruction('text', ['春', '旧句', 'old-voice'], 1),
+      instruction('text', ['夏', '新句', 'new-voice'], 2),
+      instruction('waitinput', [], 3),
+    ], { startAt: 3 })
+    player = created
+    player.state.auto = true
+    player.seek(0)
+    assert.equal(player.state.voicePlaying, true, '旧语音已开始起播')
+    player.seek(1)
+    assert.equal(player.state.voicePlaying, true, '新语音已开始起播')
+    flushFrames(frames)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(player.state.voicePlaying, true, '旧语音的起播拒绝不能清掉新语音状态')
+    assert.equal(timeouts.length, 0, '旧语音的拒绝不能再安排一次自动推进')
+    assert.doesNotMatch(statuses.at(-1), /缺素材:语音 old-voice/u)
+    const oldVoice = audios.find((audio) => audio.src === '/audio/old-voice.m4a')
+    assert.ok(oldVoice)
+    oldVoice.emit('ended')
+    assert.equal(timeouts.length, 0, '旧语音迟到的 ended 不能推进当前句')
+    assert.equal(player.state.voicePlaying, true)
+  } finally {
+    player?.destroy()
+    await new Promise((resolve) => setImmediate(resolve))
+    for (const name of timerNames) {
+      if (saved[name]) Object.defineProperty(globalThis, name, saved[name])
+      else delete globalThis[name]
+    }
+  }
+})
+
+test('停止或 seek 使 BGM intro 起播被拒时，不会重新拉起旧的循环 loop', async () => {
+  const priorAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio')
+  const audios = []
+  class PendingAudio {
+    constructor(src) {
+      this.src = src
+      this.volume = 1
+      this.paused = true
+      this.loop = false
+      this.listeners = new Map()
+      this.rejectPlay = null
+      audios.push(this)
+    }
+    addEventListener(type, callback) {
+      if (!this.listeners.has(type)) this.listeners.set(type, [])
+      this.listeners.get(type).push(callback)
+    }
+    play() {
+      this.paused = false
+      return new Promise((resolve, reject) => {
+        this.resolvePlay = resolve
+        this.rejectPlay = reject
+      })
+    }
+    pause() {
+      if (this.paused) return
+      this.paused = true
+      const reject = this.rejectPlay
+      this.rejectPlay = null
+      if (reject) reject(Object.assign(new Error('play interrupted'), { name: 'AbortError' }))
+    }
+  }
+  globalThis.Audio = PendingAudio
+  let player = null
+  try {
+    const { player: created } = createPlayer([
+      instruction('bgm', ['theme'], 1),
+      instruction('waitinput', [], 2),
+    ], {
+      startAt: 0,
+      audioOf: (name) => {
+        if (name === 'theme_intro') return '/audio/theme_intro.m4a'
+        if (name === 'theme_loop') return '/audio/theme_loop.m4a'
+        return null
+      },
+    })
+    player = created
+    player.seek(0)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(audios.filter((audio) => audio.src === '/audio/theme_loop.m4a' && !audio.paused).length, 0,
+      '旧 intro 被 seek 停掉后，它的失败回调不能把旧 loop 重新拉起')
+    assert.deepEqual(audios.filter((audio) => !audio.paused).map((audio) => audio.src), ['/audio/theme_intro.m4a'])
+    player.destroy()
+    player = null
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(audios.some((audio) => !audio.paused), false, '销毁后不能留下无人跟踪的循环音轨')
+  } finally {
+    player?.destroy()
+    if (priorAudio) Object.defineProperty(globalThis, 'Audio', priorAudio)
+    else delete globalThis.Audio
+  }
 })

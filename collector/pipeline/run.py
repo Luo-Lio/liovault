@@ -80,6 +80,7 @@ def _collect_unlocked(
     force_export: bool = False,
     partial_downloads: bool = False,
     overlay: bool = False,
+    document: dict[str, Any] | None = None,
 ) -> GenerationIndex:
     """执行一次范围采集并以事务方式激活一个新代际。
 
@@ -137,7 +138,9 @@ def _collect_unlocked(
     full_rebuild = False
     overlay_published = False
     try:
-        doc = _read_download_index(index_file)
+        doc = document if document is not None else _read_download_index(index_file)
+        if not isinstance(doc, dict):
+            raise ValueError("下载清单必须是对象")
         if str(doc.get("game", game_id)) != game_id:
             raise ValueError(f"下载清单 game={doc.get('game')!r} 与参数 {game_id!r} 不一致")
         resolved_module = _resolve_module(game_id, module)
@@ -245,8 +248,14 @@ def _collect_unlocked(
             candidate_index = GenerationIndex(
                 SCHEMA, game_id, generation, source, candidate_entries
             )
+            story_chapters = sorted({
+                str(item.get("key", ""))
+                for item in selected
+                if str(item.get("kind") or "") == "story" and item.get("key")
+            })
             candidate_entries = apply_generation_artifacts(
-                resolved_module, candidate_entries, candidate_index, writer, old
+                resolved_module, candidate_entries, candidate_index, writer, old,
+                chapters=story_chapters or None,
             )
         index = writer.write_index(source, candidate_entries)
         # 分片和其他派生文档都写进 .next；清单提交后再整体逐文件物化。
@@ -262,7 +271,11 @@ def _collect_unlocked(
             1,
             f"合并完成:{len(candidate_entries)} 条；校验活树文件…",
         )
-        report = writer.verify_staging()
+        # 旧代际已在 plan_generation 里整代校验过；增量发布复用这份结论，
+        # 跳过一次整树遍历。首次采集与整代重建仍走整树扫描。
+        report = writer.verify_staging(
+            trusted_existing=old is not None and not full_rebuild
+        )
         if not report.ok:
             raise RuntimeError(
                 f"活树发布前快速校验失败: {summarize_failures(report.failures)}"
@@ -290,12 +303,15 @@ def _collect_unlocked(
         # 增量清单里的文件还没进基础索引;有增量时回收会误删它们,先跳过。
         if prune_keep > 0 and (overlay_path is None or not overlay_path.is_file()):
             # 清单提交后按保留索引数回收；回收失败不回滚已提交的索引与资产。
+            scanned = writer.scanned_files()
             plan = plan_gc(
                 root,
                 game_id,
                 keep_index=prune_keep,
                 active_index=index,
-                asset_sizes=writer.scanned_files(),
+                asset_sizes=scanned,
+                # 没有整树扫描结果时，保留索引已在本任务中校验过，按索引差集规划。
+                trusted_indexes=scanned is None,
             )
             applied = apply_gc(
                 root, plan, lock_held=True, active_index=index, trusted=True
@@ -380,6 +396,7 @@ def collect(
     force_export: bool = False,
     partial_downloads: bool = False,
     overlay: bool = False,
+    document: dict[str, Any] | None = None,
 ) -> GenerationIndex:
     """取得该游戏的独占采集锁后执行事务化采集。
 
@@ -402,6 +419,7 @@ def collect(
         partial_downloads: ``True`` 时允许单个包失败并从旧代际保留相关条目，
             仅供已有资源的增量更新使用。
         overlay: ``True`` 时只写增量观看清单，不发布新代际。
+        document: 已解析的下载清单；同一任务里刷新过清单时直接传入，避免重复读盘解析。
 
     Returns:
         GenerationIndex: 已发布并激活的索引。
@@ -429,4 +447,5 @@ def collect(
             force_export=force_export,
             partial_downloads=partial_downloads,
             overlay=overlay,
+            document=document,
         )

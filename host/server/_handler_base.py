@@ -179,6 +179,7 @@ class _RequestHandlerBase(BaseHTTPRequestHandler):
                 "/api/plugins",
                 "/api/repair/status",
                 "/api/repair/run",
+                "/api/translations/fetch",
             } or decoded.startswith(("/api/auth/", "/api/update/", "/api/plugins/"))
             if (
                 self.host.tasks is None

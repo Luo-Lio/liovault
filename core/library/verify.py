@@ -259,6 +259,7 @@ def verify_tree(
     *,
     full: bool,
     check_dependencies: bool = True,
+    index: GenerationIndex | None = None,
 ) -> VerifyReport:
     """校验活树或旧代际树中的索引与资源文件。
 
@@ -271,6 +272,8 @@ def verify_tree(
         generation: 期望的代际 id。
         full: 是否逐字节核对资源 SHA-256。
         check_dependencies: 是否判定依赖闭包。
+        index: 可选的已解析索引;调用方刚在内存里持有同一份内容时传入,
+            跳过对版本化索引的重新解析。
 
     Returns:
         VerifyReport: 四字段报告;``ok`` 仅当 ``failures`` 为空。
@@ -292,6 +295,8 @@ def verify_tree(
         if versioned_index.is_file() or (tree_root / "index").is_dir()
         else tree_root / INDEX_NAME
     )
+    if index is not None and (index.game, index.generation) != (game, safe_generation):
+        index = None
     return _verify_tree_at(
         tree_root,
         index_path,
@@ -299,7 +304,32 @@ def verify_tree(
         generation,
         full=full,
         check_dependencies=check_dependencies,
+        index=index,
     )
+
+
+def check_index_dependencies(index: GenerationIndex) -> VerifyReport:
+    """只判定索引内部的依赖闭包与可播性声明,不访问任何文件。
+
+    用于已通过物理完整性校验之后的复核:删除、合并等流程已经持有内存索引,
+    不必再为依赖检查重新遍历整棵树、重解析一遍索引。
+
+    Args:
+        index: 待检查的索引。
+
+    Returns:
+        VerifyReport: ``checked`` 为 0;``failures`` 与 ``warnings`` 口径同
+        :func:`verify_generation`。
+
+    复杂度:
+        时间 O(条目数 + 依赖边数),空间 O(条目数)。
+    """
+    report = VerifyReport(ok=False, checked=0, failures=[], warnings=[])
+    keys = {entry.key for entry in index.entries}
+    for entry in index.entries:
+        _check_entry_state(entry, keys, report, check_dependencies=True)
+    report.ok = not report.failures
+    return report
 
 
 def verify_index_tree(

@@ -74,6 +74,7 @@ from collector.pipeline.reuse import (  # noqa: F401 - 保持旧 collector.pipel
 from collector.pipeline.run import _collect_unlocked, collect  # noqa: F401 - 兼容旧导入路径
 from collector.pipeline.scope import (  # noqa: F401 - 保持旧 collector.pipeline 导入面
     Scope,
+    ScopeAlternative,
     _is_full_scope,
     _quality_matches,
     _select_entries,

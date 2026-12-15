@@ -492,12 +492,12 @@ def _flat_make_plan(root: Path, game: str, row, *, already_flat: bool) -> FlatPl
         _flat_safe_path(root, game_root)
         if not game_root.is_dir():
             raise RuntimeError(f"清单指向的活树目录不存在: {game_root}")
-        report = verify.verify_tree(game_root, game, generation, full=False)
+        index = _flat_read_index(index_path, game, generation)
+        report = verify.verify_tree(game_root, game, generation, full=False, index=index)
         if not report.ok:
             raise RuntimeError(
                 "活树快速校验失败: " + "; ".join(report.failures[:5])
             )
-        index = _flat_read_index(index_path, game, generation)
         del index
         deletes, delete_files = _flat_collect_deletes(root, game)
         # 待删文件只比对清单（_flat_assert_snapshot），不做逐文件指纹。

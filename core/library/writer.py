@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 import uuid
 from pathlib import Path
@@ -58,6 +59,36 @@ def _write_hashed_text(path: Path, text: str) -> tuple[int, str]:
         stream.flush()
         os.fsync(stream.fileno())
     return size, digest.hexdigest()
+
+
+def _publish_without_overwrite(part: Path, target: Path) -> None:
+    """把同目录临时文件发布到目标路径，绝不覆盖已存在的目标。
+
+    优先硬链接：同卷零拷贝，目标已存在时必然失败。exFAT/FAT32 与部分网络盘
+    不支持硬链接（Windows 报 ``WinError 1 函数不正确``），此时退回同目录原子
+    改名；改名之前再查一次目标，目标已出现就保留原错误，不覆盖不可变产物。
+
+    Args:
+        part: 已写完并 ``fsync`` 的临时文件。
+        target: 目标路径，调用方已确认不存在。
+
+    Raises:
+        FileExistsError: 目标在发布过程中出现。
+        OSError: 硬链接与改名都失败；临时文件由调用方清理。
+
+    复杂度:
+        时间 O(1)（硬链接成功）或同目录改名的开销；空间 O(1)。
+    """
+    try:
+        os.link(part, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        if target.exists():
+            raise
+        os.replace(part, target)
+    else:
+        part.unlink()
 
 
 def _hash_file(path: Path) -> tuple[int, str]:
@@ -451,11 +482,7 @@ class GenerationWriter:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            try:
-                os.link(temporary, target)
-            except FileExistsError:
-                raise
-            temporary.unlink()
+            _publish_without_overwrite(temporary, target)
             self._touch_game_root()
         except BaseException:
             with contextlib.suppress(OSError):
@@ -718,8 +745,7 @@ class GenerationWriter:
         part = target.with_name(f".{target.name}.{uuid.uuid4().hex}{PART_SUFFIX}")
         try:
             self._index_payload = _write_hashed_text(part, payload)
-            os.link(part, target)
-            part.unlink()
+            _publish_without_overwrite(part, target)
         except BaseException:
             with contextlib.suppress(OSError):
                 part.unlink(missing_ok=True)
@@ -963,7 +989,7 @@ class GenerationWriter:
         """
         return self._game_files
 
-    def verify_staging(self) -> VerifyReport:
+    def verify_staging(self, *, trusted_existing: bool = False) -> VerifyReport:
         """按暂存口径校验暂存目录,并记录本次发布闸门。
 
         核对**物理完整性**:条目文件的存在与字节数、版本化索引的 SHA-256，以及
@@ -973,7 +999,10 @@ class GenerationWriter:
         此判定(见 :mod:`core.library.verify` 模块 docstring 的两处校验深度说明)。
 
         Args:
-            None
+            trusted_existing: 调用方已在本次任务开始时整代校验过旧索引时设为真。
+                此时已登记在 :meth:`register_existing_index` 里的复用文件不再逐个
+                ``stat``，也不做整树遍历；本次新写入的文件仍逐个核对。默认假，
+                保持整树扫描的严格口径。
 
         Returns:
             VerifyReport: 四字段报告(见 :class:`core.library.verify.VerifyReport`);
@@ -1048,6 +1077,29 @@ class GenerationWriter:
                             report.failures.append(
                                 f"字节数不符:条目 {entry.key} -> {relpath}"
                                 f"(记录 {library_file.bytes},实际 {actual_size})"
+                            )
+                        continue
+                    if trusted_existing:
+                        # 旧索引已在任务开始时整代校验；复用条目不再逐个 stat，
+                        # 也不为它们遍历整棵树。新写入的文件仍按路径核对。
+                        if relpath in (self._known_files or {}):
+                            report.checked += 1
+                            continue
+                        target = self._target_path(relpath)
+                        try:
+                            info = os.stat(target, follow_symlinks=False)
+                        except OSError:
+                            report.failures.append(f"缺文件:条目 {entry.key} -> {relpath}")
+                            continue
+                        if not stat.S_ISREG(info.st_mode):
+                            label = "符号链接" if stat.S_ISLNK(info.st_mode) else "非普通文件"
+                            report.failures.append(f"{label}:条目 {entry.key} -> {relpath}")
+                            continue
+                        report.checked += 1
+                        if info.st_size != library_file.bytes:
+                            report.failures.append(
+                                f"字节数不符:条目 {entry.key} -> {relpath}"
+                                f"(记录 {library_file.bytes},实际 {info.st_size})"
                             )
                         continue
                     if tree_failed:

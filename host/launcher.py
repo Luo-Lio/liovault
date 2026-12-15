@@ -45,6 +45,7 @@ from host.repair import RepairService
 from host.server import LibraryHost
 from host.settings import Settings, load_settings, save_settings, settings_path
 from host.task_journal import TaskJournal, load_journal, prune_history
+from host.translation_source import TranslationSourceService
 
 #: 采集成功后保留的旧索引个数。界面不再暴露这项设置:固定留上一版,
 #: 采集结果不对时维护者可以手动把 manifest 指回去。注意 ``0`` 在本项目的
@@ -580,6 +581,10 @@ class Launcher:
             data_root=writable_root(),
             opener=self._opener,
             shutdown=self._request_shutdown,
+        )
+        host.translation_source = TranslationSourceService(
+            data_root=writable_root(),
+            opener=self._opener,
         )
         host.game_update = GameUpdateCenter(
             library_root=Path(library_root).resolve(),

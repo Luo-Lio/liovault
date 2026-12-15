@@ -107,6 +107,7 @@ def test_validate_payload_applies_defaults_and_boundaries():
         "sections": [],
         "kinds": [],
         "prefixes": [],
+        "alternatives": [],
         "limit": 1,
         "quality": "HighQuality",
         "layer": "general",
@@ -138,6 +139,13 @@ def test_validate_payload_applies_defaults_and_boundaries():
         {"game": "tskx", "prefixes": ["AssetBundles/Stills/"]},
         {"game": "tskx", "prefixes": ["assets/AssetBundles/"]},
         {"game": "tskx", "prefixes": ["Assets"]},
+        {"game": "tskx", "alternatives": None},
+        {"game": "tskx", "alternatives": "x"},
+        {"game": "tskx", "alternatives": [1]},
+        {"game": "tskx", "alternatives": [{}]},
+        {"game": "tskx", "alternatives": [{"unknown": []}]},
+        {"game": "tskx", "alternatives": [{"sections": [""]}]},
+        {"game": "tskx", "alternatives": [{"prefixes": ["AssetBundles/"]}]},
         {"game": "tskx", "allow_version_change": "yes"},
         {"game": "tskx", "overlay": "yes"},
         {"game": "tskx", "overlay": True, "action": "update", "update_mode": "full"},
@@ -195,6 +203,38 @@ def test_tasks_api_accepts_delete_and_rejects_invalid_delete_payload(api_host, m
     assert invalid.status == 400
     assert json.loads(accepted.body)["id"]
     assert accepted.status == 202
+
+
+def test_validate_payload_accepts_alternatives_and_full_update_rejects_them():
+    """候选组原样归一化;完整更新仍要求全范围,不能带候选组。"""
+    got = validate_payload(
+        {
+            "game": "tskx",
+            "alternatives": [
+                {"sections": ["story-script", "story-s"]},
+                {"prefixes": ["Assets/Icon/Chara/"]},
+            ],
+        },
+        {"tskx"},
+    )
+    assert got["alternatives"] == [
+        {"sections": ["story-script", "story-s"]},
+        {"prefixes": ["Assets/Icon/Chara/"]},
+    ]
+    with pytest.raises(ValueError):
+        validate_payload(
+            {
+                "game": "tskx",
+                "action": "update",
+                "update_mode": "full",
+                "allow_version_change": True,
+                "limit": 0,
+                "quality": "all",
+                "layer": "all",
+                "alternatives": [{"sections": ["story-script"]}],
+            },
+            {"tskx"},
+        )
 
 
 def test_validate_payload_import_merges_duplicate_character_categories():
@@ -684,6 +724,75 @@ def test_refresh_index_manifest_generic_path_writes_rebuilt_document(
     assert [row["key"] for row in written["entries"]] == ["asset-key"]
 
 
+def test_refresh_index_manifest_inherits_digest_across_versions(monkeypatch, tmp_path):
+    """官方升版后同名 bundle 的旧摘要仍要继承,并标记为继承值。"""
+    index_path = tmp_path / "index.json"
+    index_path.write_text(json.dumps({
+        "game": "tskx",
+        "source_asset_version": "v1",
+        "catalog_hash": "h1",
+        "entries": [{
+            "key": "asset-key",
+            "bundle_refs": [{"name": "b1", "bytes": 10, "sha256": "a" * 64}],
+        }],
+    }), encoding="utf-8")
+
+    class _Catalog:
+        """只提供 ``keys`` 三段式列表的 catalog 替身。"""
+
+        keys = ((1, "str", "asset-key"),)
+
+    class _Plan:
+        """没有跳过任何键的下载计划替身。"""
+
+        skipped = 0
+
+    class _Entry:
+        """通用快照与清单重建能力的模块替身。"""
+
+        def fetch_snapshot(self, cdn, cache_dir, opener, refresh=False):
+            """返回不联网的最小快照。"""
+            return {"main_bytes": b"main", "sound_bytes": b"sound", "hash_text": "h2"}
+
+        def asset_version(self, main_bytes, sound_bytes):
+            """返回新的官方资源版本。"""
+            return "v2"
+
+        def parse_catalogs(self, main_bytes, sound_bytes):
+            """返回一条可下载的目录键。"""
+            return _Catalog()
+
+        def plan_for_keys(self, catalog, keys):
+            """接受全部目录键。"""
+            return _Plan()
+
+        def build_download_manifest(self, snapshot, plan, skipped):
+            """重建清单时不带官方 bundle 摘要。"""
+            return {
+                "game": "tskx",
+                "source_asset_version": "v2",
+                "catalog_hash": "h2",
+                "entries": [{
+                    "key": "asset-key",
+                    "bundle_refs": [{"name": "b1", "bytes": 0, "sha256": ""}],
+                }],
+            }
+
+    monkeypatch.setattr(
+        wizard_module, "load_game_modules", lambda root: {"tskx": _Entry()}
+    )
+
+    wizard_module.refresh_index_manifest(
+        "tskx", "https://cdn.invalid/", tmp_path / "cache", index_path,
+        games_root=tmp_path / "games",
+    )
+
+    ref = json.loads(index_path.read_text(encoding="utf-8"))["entries"][0]["bundle_refs"][0]
+    assert ref["sha256"] == "a" * 64
+    assert ref["bytes"] == 10
+    assert ref["sha256Inherited"] is True
+
+
 def test_refresh_index_manifest_times_out_generic_snapshot(monkeypatch, tmp_path):
     """通用 fetch_snapshot 的 opener 带超时，官方清单卡住时任务以失败退出。"""
     seen: dict[str, float | None] = {}
@@ -845,13 +954,18 @@ def test_make_runner_uses_game_collect_module_hook(monkeypatch, tmp_path):
     record: dict = {}
     _record_collect(monkeypatch, record)
     sentinel = object()
+    index_path = tmp_path / "index.json"
+    index_path.write_text(
+        json.dumps({"game": "tskx", "entries": []}), encoding="utf-8"
+    )
 
     class _Entry:
         """只实现钩子的模块替身。"""
 
-        def build_collect_module(self, *, index_path, cache_dir, cdn):
+        def build_collect_module(self, *, index_path, cache_dir, cdn, document=None):
             """返回哨兵模块,记录调用参数。"""
             record["hook"] = (index_path, cache_dir, cdn)
+            record["hook_document"] = document
             return sentinel
 
     monkeypatch.setattr(
@@ -860,13 +974,16 @@ def test_make_runner_uses_game_collect_module_hook(monkeypatch, tmp_path):
     runner = make_runner(
         library_root=tmp_path,
         cache_dir=tmp_path / "cache",
-        index_path=tmp_path / "index.json",
+        index_path=index_path,
         games_root=tmp_path / "games",
         cdn="https://cdn.invalid/",
     )
     runner({"game": "tskx"}, None, None)
     assert record["module"] is sentinel
     assert record["hook"][2] == "https://cdn.invalid/"
+    # 同一份解析结果同时交给模块装配与采集，不再各自读盘。
+    assert record["hook_document"] is record["document"]
+    assert record["document"] == {"game": "tskx", "entries": []}
 
 
 

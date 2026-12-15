@@ -17,3 +17,5 @@ Pillow>=10
 qrcode>=7
 # Local mDNS discovery
 zeroconf>=0.132
+# Traditional to Simplified Chinese conversion for translation sources
+opencc-python-reimplemented>=0.1.7

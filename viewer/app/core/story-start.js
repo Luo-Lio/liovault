@@ -108,3 +108,23 @@ export function playerStartIndex(program, episode, episodeIndex = 0) {
   const ordered = [...starts].sort((left, right) => left - right)
   return ordered[ordinal] ?? 0
 }
+
+/**
+ * 当前这一集在整章指令表里的范围。
+ *
+ * 起点是 {@link playerStartIndex} 给出的下标，终点是本集第一个 endscenario 的下标
+ * （不含），没有 endscenario 时到指令表末尾。播放器的进度条与跳转都按这个范围
+ * 换算，不能拿整章长度或整章绝对下标直接展示。
+ * @param {{instructions?: object[]}|null} program - 整章剧本程序。
+ * @param {number} [startAt=0] - 集起点下标。
+ * @returns {{start: number, end: number}} 半开区间 [start, end)。
+ */
+export function playerEpisodeRange(program, startAt = 0) {
+  const list = program && Array.isArray(program.instructions) ? program.instructions : []
+  const raw = Number.isInteger(startAt) ? startAt : 0
+  const start = Math.max(0, Math.min(raw, list.length))
+  for (let index = start; index < list.length; index += 1) {
+    if (list[index]?.op === 'endscenario') return { start, end: index }
+  }
+  return { start, end: list.length }
+}

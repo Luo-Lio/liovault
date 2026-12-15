@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from host.server._common import _ApiError
-from host.server.api import auth, catalog, library, plugins, system, tasks, updates
+from host.server.api import auth, catalog, library, plugins, system, tasks, translations, updates
 from host.server.api.context import ApiContext, ApiResult
 
 
@@ -52,6 +52,8 @@ def dispatch(ctx: ApiContext) -> ApiResult:
         return catalog.import_pick(ctx)
     if name == "plugins":
         return plugins.handle(ctx)
+    if name == "translations" and len(segments) == 3 and param == "fetch":
+        return translations.fetch(ctx)
     if name == "update" and len(segments) >= 3:
         return updates.handle(ctx)
     if name == "tasks":

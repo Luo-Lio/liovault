@@ -286,17 +286,34 @@ def test_raw_replace_refreshes_fixed_path_document(tmp_path):
 
 
 def test_atomic_asset_write_failure_cleans_temporary_file(tmp_path, monkeypatch):
-    """活树文件原子落位失败时清理临时文件并保留失败状态。"""
+    """活树文件两种发布方式都失败时清理临时文件并保留失败状态。"""
     w = GenerationWriter(tmp_path, "tskx", "g0001")
 
     def boom(src, dst):
         raise OSError("link not supported")
 
+    def replace_boom(src, dst):
+        raise OSError("replace not supported")
+
     monkeypatch.setattr("core.library.writer.os.link", boom)
-    with pytest.raises(OSError, match="link not supported"):
+    monkeypatch.setattr("core.library.writer.os.replace", replace_boom)
+    with pytest.raises(OSError, match="replace not supported"):
         w.add_file("bg", "texture", "x.png", b"one")
     assert not list((tmp_path / "tskx").rglob("*.part"))
     assert not list((tmp_path / "tskx").rglob("x.png"))
+
+
+def test_asset_write_falls_back_when_hardlinks_unsupported(tmp_path, monkeypatch):
+    """文件系统不支持硬链接(exFAT/FAT32、部分网络盘)时改用原子改名落位。"""
+    w = GenerationWriter(tmp_path, "tskx", "g0001")
+
+    def boom(src, dst):
+        raise OSError(1, "Incorrect function")
+
+    monkeypatch.setattr("core.library.writer.os.link", boom)
+    file = w.add_file("bg", "texture", "x.png", b"one")
+    assert (w.game_root / file.path).read_bytes() == b"one"
+    assert not list((tmp_path / "tskx").rglob("*.part"))
 
 
 def test_view_shards_land_in_the_generation_and_pass_verify(tmp_path):

@@ -130,6 +130,23 @@ def test_verify_tree_uses_versioned_index(tmp_path):
     assert report.ok and report.checked == 1
 
 
+def test_verify_tree_reuses_supplied_index(tmp_path, monkeypatch):
+    """传入已解析索引时不再重读版本化索引文件。"""
+    game_root, _asset, index_path = _publish_flat(tmp_path)
+    index = schema.GenerationIndex.from_dict(
+        json.loads(index_path.read_text(encoding="utf-8"))
+    )
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("不应重解析索引")
+
+    monkeypatch.setattr(schema.GenerationIndex, "from_dict", classmethod(_boom))
+
+    report = verify_tree(game_root, "tskx", "g0001", full=False, index=index)
+
+    assert report.ok and report.checked == 1
+
+
 def test_verify_rejects_duplicate_index_keys(tmp_path):
     """索引自洽检查拒绝重复 key。"""
     game_root = tmp_path / "tskx"

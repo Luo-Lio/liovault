@@ -524,6 +524,95 @@ def _extra_asset_references(
     return references
 
 
+def _plan_gc_from_index_diff(
+    root: Path,
+    game: str,
+    active: str,
+    generations: list[str],
+    keep_index: int,
+    active_index: GenerationIndex | None,
+    extra_assets: Iterable[str] | None,
+    reclaim_assets: Iterable[str] | None,
+) -> GcPlan:
+    """不扫描资产树，按索引差集规划回收。
+
+    只删除「被待删索引引用、且不再被任何保留索引引用」的资产。保留索引的
+    资产存在性由调用方在本次任务中已完成的整代校验背书；本函数不对它们逐个
+    ``stat``。不在任何索引里的孤儿资产留待显式 ``prune`` 的全量扫描清理。
+    """
+    index_dir = root / game / "index"
+    prior = sorted(
+        (generation for generation in generations if generation != active),
+        key=_generation_number,
+        reverse=True,
+    )[:keep_index]
+    kept = sorted([active, *prior], key=_generation_number)
+    remove_generations = sorted(set(generations) - set(kept), key=_generation_number)
+    referenced: set[str] = _extra_asset_references(extra_assets)
+    reclaim = [
+        normalize_relative(raw) for raw in (reclaim_assets or ())
+    ]
+    reclaim = [relative for relative in reclaim if relative.startswith("assets/")]
+    # 没有待删代际、也没有点名可回收的资产时，没有任何候选可删；此时解析
+    # 保留索引只会白读整份大索引（TSKX 单份约 187MB），直接返回空计划。
+    if not remove_generations and not reclaim:
+        return GcPlan(game, active, keep_index, kept, [], [], 0)
+    for generation in kept:
+        if generation == active and active_index is not None:
+            index = active_index
+            if (index.game, index.generation) != (game, generation):
+                raise GcError(
+                    f"传入的活动索引身份与清单不一致: "
+                    f"{(index.game, index.generation)!r} != {(game, generation)!r}"
+                )
+        else:
+            index = _read_gc_index(index_dir / f"{generation}.json", game, generation)
+        for entry in index.entries:
+            for library_file in entry.files:
+                relative = normalize_relative(library_file.path)
+                if relative.startswith("assets/"):
+                    referenced.add(size_table_key(relative))
+
+    # 键用大小写折叠后的表键比较，值保留磁盘上的原始相对路径。
+    candidates: dict[str, str] = {}
+
+    def _consider(relative: str) -> None:
+        key = size_table_key(relative)
+        if key not in referenced:
+            candidates.setdefault(key, relative)
+
+    for generation in remove_generations:
+        try:
+            index = _read_gc_index(index_dir / f"{generation}.json", game, generation)
+        except GcError as exc:
+            # 待删索引本身损坏不应阻断发布后的回收；索引照删，资产留给全量扫描。
+            LOGGER.warning("跳过无法读取的待删索引 %s: %s", generation, exc)
+            continue
+        for entry in index.entries:
+            for library_file in entry.files:
+                relative = normalize_relative(library_file.path)
+                if relative.startswith("assets/"):
+                    _consider(relative)
+    # 调用方点名可回收、但仍可能被保留索引引用的路径（如刚被移出 overlay 的
+    # 按需素材）；仍被引用的一律不动。
+    for relative in reclaim:
+        _consider(relative)
+
+    existing: list[str] = []
+    for relative in sorted(candidates.values()):
+        path = root / game / Path(*relative.split("/"))
+        _assert_no_symlink_components(root, path)
+        try:
+            path.stat()
+        except OSError:
+            continue
+        if path.is_file():
+            existing.append(f"{game}/{relative}")
+    indexes = [f"{game}/index/{generation}.json" for generation in remove_generations]
+    freed = _reclaimable_path_bytes(root, [*indexes, *existing])
+    return GcPlan(game, active, keep_index, kept, indexes, existing, freed)
+
+
 def plan_gc(
     library_root: str | Path,
     game: str,
@@ -532,6 +621,8 @@ def plan_gc(
     active_index: GenerationIndex | None = None,
     asset_sizes: dict[str, int] | None = None,
     extra_assets: Iterable[str] | None = None,
+    trusted_indexes: bool = False,
+    reclaim_assets: Iterable[str] | None = None,
 ) -> GcPlan:
     """规划删除旧版本索引及其不再引用的内容寻址资产。
 
@@ -550,6 +641,13 @@ def plan_gc(
         extra_assets: 可选的额外资产引用（游戏根相对路径）。选择性删除后仍有
             增量观看目录条目时，这些条目引用的文件不在版本化索引里，需要单独
             保护；非 ``assets/`` 路径忽略，不安全路径报错。
+        trusted_indexes: 调用方刚在本次任务中整代校验过保留索引时设为真，且
+            没有可复用的 ``asset_sizes``。此时按索引差集规划，只对候选删除项
+            ``stat``，不扫描整棵资产树；不在任何索引里的孤儿资产留给显式
+            ``prune`` 的全量扫描。默认假，保持全量扫描与逐项存在性校验。
+        reclaim_assets: 可选的、调用方点名可回收的资产路径（游戏根相对）。
+            仅在没有 ``asset_sizes`` 的差集模式下参与候选：仍被任一保留索引
+            引用时不删。用于清理刚被移出增量观看目录、又不在任何索引里的素材。
 
     Returns:
         GcPlan: 库根相对的索引与资产删除清单。
@@ -603,6 +701,17 @@ def plan_gc(
     if row.generation not in generations:
         raise GcError(f"清单指向的活动索引不存在: {expected_path}")
 
+    if asset_sizes is None and trusted_indexes:
+        return _plan_gc_from_index_diff(
+            root,
+            safe_game,
+            row.generation,
+            generations,
+            keep_index,
+            active_index,
+            extra_assets,
+            reclaim_assets,
+        )
     if asset_sizes is None:
         asset_sizes = _scan_asset_files(root, tree_root / "assets")
     else:

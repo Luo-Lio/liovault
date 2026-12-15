@@ -12,6 +12,7 @@
 缺字段按声明的默认值补齐,无默认值的字段缺失即报错。
 """
 
+import copy
 import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -127,8 +128,13 @@ class LibraryFile:
     sha256: str
 
     def to_dict(self) -> dict[str, Any]:
-        """序列化为可 JSON 落盘的字典(``dataclasses.asdict``)。"""
-        return dataclasses.asdict(self)
+        """序列化为可 JSON 落盘的字典。"""
+        return {
+            "path": self.path,
+            "role": self.role,
+            "bytes": self.bytes,
+            "sha256": self.sha256,
+        }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "LibraryFile":
@@ -143,7 +149,15 @@ class LibraryFile:
         Raises:
             ValueError: 必填字段缺失。
         """
-        return cls(**_pick_fields(cls, data))
+        for name in ("path", "role", "bytes", "sha256"):
+            if name not in data:
+                raise ValueError(f"LibraryFile 缺少字段: {name!r}")
+        return cls(
+            path=data["path"],
+            role=data["role"],
+            bytes=data["bytes"],
+            sha256=data["sha256"],
+        )
 
 
 @dataclass
@@ -209,8 +223,23 @@ class IndexEntry:
     closure_issues: list[str] = dataclasses.field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        """序列化为可 JSON 落盘的字典(嵌套 ``files`` 一并转换)。"""
-        return dataclasses.asdict(self)
+        """序列化为可 JSON 落盘的字典(嵌套 ``files`` 一并转换)。
+
+        返回的容器都是新对象:调用方常拿它做 ``from_dict`` 克隆后再改，
+        不能与条目内部的可变字段共享引用。
+        """
+        return {
+            "key": self.key,
+            "kind": self.kind,
+            "group": self.group,
+            "tags": list(self.tags),
+            "files": [item.to_dict() for item in self.files],
+            "source_bundles": [dict(item) for item in self.source_bundles],
+            "depends_on": list(self.depends_on),
+            "complete": self.complete,
+            "ext": copy.deepcopy(self.ext) if self.ext else {},
+            "closure_issues": list(self.closure_issues),
+        }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "IndexEntry":
@@ -225,21 +254,21 @@ class IndexEntry:
         Raises:
             ValueError: ``key/kind/group`` 缺失,或 ``files`` 不是序列。
         """
-        kwargs = _pick_fields(
-            cls,
-            data,
-            {
-                "tags": [],
-                "files": [],
-                "source_bundles": [],
-                "depends_on": [],
-                "complete": False,
-                "ext": {},
-                "closure_issues": [],
-            },
+        for name in ("key", "kind", "group"):
+            if name not in data:
+                raise ValueError(f"IndexEntry 缺少字段: {name!r}")
+        return cls(
+            key=data["key"],
+            kind=data["kind"],
+            group=data["group"],
+            tags=data.get("tags", []),
+            files=_nested_list(LibraryFile, data.get("files", [])),
+            source_bundles=data.get("source_bundles", []),
+            depends_on=data.get("depends_on", []),
+            complete=data.get("complete", False),
+            ext=data.get("ext", {}),
+            closure_issues=data.get("closure_issues", []),
         )
-        kwargs["files"] = _nested_list(LibraryFile, kwargs["files"])
-        return cls(**kwargs)
 
 
 @dataclass
@@ -262,7 +291,13 @@ class GenerationIndex:
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可 JSON 落盘的字典(嵌套 ``source/entries`` 一并转换)。"""
-        return dataclasses.asdict(self)
+        return {
+            "schema": self.schema,
+            "game": self.game,
+            "generation": self.generation,
+            "source": self.source.to_dict(),
+            "entries": [entry.to_dict() for entry in self.entries],
+        }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "GenerationIndex":
@@ -277,10 +312,16 @@ class GenerationIndex:
         Raises:
             ValueError: ``schema/game/generation/source`` 缺失或类型不符。
         """
-        kwargs = _pick_fields(cls, data, {"entries": []})
-        kwargs["source"] = _nested(SourceRef, kwargs["source"])
-        kwargs["entries"] = _nested_list(IndexEntry, kwargs["entries"])
-        return cls(**kwargs)
+        for name in ("schema", "game", "generation", "source"):
+            if name not in data:
+                raise ValueError(f"GenerationIndex 缺少字段: {name!r}")
+        return cls(
+            schema=data["schema"],
+            game=data["game"],
+            generation=data["generation"],
+            source=_nested(SourceRef, data["source"]),
+            entries=_nested_list(IndexEntry, data.get("entries", [])),
+        )
 
 
 @dataclass

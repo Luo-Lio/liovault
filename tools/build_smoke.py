@@ -25,7 +25,10 @@
   运行时再由 ``collector.unity.ensure_unity_export_importable`` 降级;
 - ``msgpack`` 是 DOTABYSS 插件的运行期依赖(``masterdata.py`` 顶层导入)。插件代码
   不在发布树里,静态分析看不到这个导入,必须显式整包收集,否则更新状态与插件
-  页面会在冻结包里报 ``ModuleNotFoundError``。
+  页面会在冻结包里报 ``ModuleNotFoundError``;
+- ``opencc`` 必须按整包收集:繁简转换的配置与词典是包内数据文件,只收集 Python
+  模块会在冻结包里丢词典,简体译文因此转换失败;源码态缺失时只影响简体选项,
+  不影响繁中原文。
 
 冻结态定位:``collector.paths.resource_root()`` 在 ``sys.frozen`` 下返回
 ``sys._MEIPASS``,上述数据目录都以 ``_MEIPASS`` 为根,例如
@@ -206,6 +209,8 @@ def build_command(publish_root: Path, icon_path: Path) -> list[str]:
         "av",
         "--collect-all",
         "msgpack",
+        "--collect-all",
+        "opencc",
         *_add_data(data_pairs),
         str(entrypoint),
     ]
