@@ -41,8 +41,9 @@ def view(ctx: ApiContext) -> ApiResult:
     game = ctx.segments[2]
     if game not in ctx.host.allowed_games:
         raise _ApiError(400, "game 必须是已注册游戏 id")
+    entry_state = ctx.query.get("entryState", [""])[-1] in ("1", "true")
     try:
-        return ApiResult(200, view_manifest(ctx.host.library_root, game))
+        return ApiResult(200, view_manifest(ctx.host.library_root, game, entry_state=entry_state))
     except ViewNotFound as exc:
         raise _ApiError(404, str(exc)) from None
 

@@ -80,6 +80,7 @@ def _collect_unlocked(
     force_export: bool = False,
     partial_downloads: bool = False,
     overlay: bool = False,
+    tolerate_missing: bool = False,
     document: dict[str, Any] | None = None,
 ) -> GenerationIndex:
     """执行一次范围采集并以事务方式激活一个新代际。
@@ -109,6 +110,9 @@ def _collect_unlocked(
         overlay: ``True`` 时只把本次导出的条目写进增量观看清单，不重建整库
             索引、不发布新代际。按需下载用于把任务耗时压到下载与导出本身；
             要求已有活动代际，且资源版本未漂移。
+        tolerate_missing: ``True`` 时，旧代际若**只**因缺文件校验失败，裁掉这
+            些记录后继续；混有其它失败仍按坏索引拒绝。用于恢复「索引说已下载、
+            文件却不在」的库。
 
     Returns:
         GenerationIndex: 已发布并激活的新代际索引。
@@ -165,10 +169,19 @@ def _collect_unlocked(
             rebuild_on_source_change=rebuild_on_source_change,
             allow_version_change=allow_version_change,
             verify=verify_generation,
+            tolerate_missing=tolerate_missing,
         )
         old = generation_plan.old
         full_rebuild = generation_plan.full_rebuild
         source_changed = generation_plan.source_changed
+        if generation_plan.dropped_missing:
+            _notify(
+                on_progress,
+                "select",
+                1,
+                1,
+                f"旧代际有 {generation_plan.dropped_missing} 条资源缺文件，已跳过；本次会重新取回范围内的资源",
+            )
         if overlay and old is None:
             raise ValueError("增量观看下载需要已有活动代际;请先安装资源库")
         if overlay and full_rebuild:
@@ -396,6 +409,7 @@ def collect(
     force_export: bool = False,
     partial_downloads: bool = False,
     overlay: bool = False,
+    tolerate_missing: bool = False,
     document: dict[str, Any] | None = None,
 ) -> GenerationIndex:
     """取得该游戏的独占采集锁后执行事务化采集。
@@ -419,6 +433,8 @@ def collect(
         partial_downloads: ``True`` 时允许单个包失败并从旧代际保留相关条目，
             仅供已有资源的增量更新使用。
         overlay: ``True`` 时只写增量观看清单，不发布新代际。
+        tolerate_missing: ``True`` 时允许裁掉旧代际里缺文件的记录后继续，
+            语义同 :func:`_collect_unlocked`。
         document: 已解析的下载清单；同一任务里刷新过清单时直接传入，避免重复读盘解析。
 
     Returns:
@@ -447,5 +463,6 @@ def collect(
             force_export=force_export,
             partial_downloads=partial_downloads,
             overlay=overlay,
+            tolerate_missing=tolerate_missing,
             document=document,
         )

@@ -445,3 +445,55 @@ def test_incomplete_read_is_retried(tmp_path):
     )
     assert got.startswith(b"UnityFS\x00")
     assert len(calls) == 2
+
+
+def test_retry_locked_retries_permission_error():
+    """被占用一次后释放:重试拿到结果,不把整条任务拖垮。"""
+    calls = []
+
+    def operation():
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError("locked")
+        return b"ok"
+
+    assert fetch_module._retry_locked(operation, sleep=lambda seconds: None) == b"ok"
+    assert len(calls) == 3
+
+
+def test_retry_locked_reraises_after_budget():
+    """一直占用:重试预算用完后仍按原错误抛出,不吞错。"""
+
+    def operation():
+        raise PermissionError("locked")
+
+    with pytest.raises(PermissionError):
+        fetch_module._retry_locked(operation, sleep=lambda seconds: None)
+
+
+def test_fetch_bundle_retries_locked_cache_file(tmp_path, monkeypatch):
+    """缓存文件被短暂占用时,读取重试后仍走命中路径,不重新下载。"""
+    body = _fake_unityfs(b"cached")
+    path = pathlib.Path(fetch_module._extended_path(tmp_path / "abcd.bundle"))
+    path.write_bytes(body)
+    real_read = pathlib.Path.read_bytes
+    attempts = []
+
+    def flaky_read(self):
+        attempts.append(self)
+        if len(attempts) == 1:
+            raise PermissionError("locked")
+        return real_read(self)
+
+    monkeypatch.setattr(pathlib.Path, "read_bytes", flaky_read)
+
+    class NoNetwork:
+        def open(self, req, timeout=None):
+            raise AssertionError("命中缓存后不应联网")
+
+    got = fetch_bundle(
+        "https://example.invalid/", "abcd.bundle", tmp_path,
+        opener=NoNetwork(), sleep=lambda seconds: None,
+    )
+    assert got == body
+    assert len(attempts) == 2

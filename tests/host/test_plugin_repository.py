@@ -492,3 +492,56 @@ def test_default_download_reports_each_chunk_progress(tmp_path, monkeypatch):
 
     assert target.read_bytes() == b"12345678"
     assert progress == [(0, 10), (4, 10), (8, 10)]
+
+
+def test_default_transport_uses_injected_opener(tmp_path, monkeypatch):
+    """注入的 opener（可带代理）是清单与插件包的出口，不再走默认 urlopen。"""
+    index_body = json.dumps(_index()).encode("utf-8")
+    package = _package_bytes()
+    seen = []
+
+    class Response:
+        def __init__(self, url, body):
+            self._url = url
+            self._body = body
+            self._sent = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def geturl(self):
+            return self._url
+
+        def read(self, _size=-1):
+            if self._sent:
+                return b""
+            self._sent = True
+            return self._body
+
+    class Opener:
+        def open(self, request, timeout=None):
+            url = request.full_url
+            seen.append((url, timeout))
+            return Response(url, index_body if url.endswith("plugins.json") else package)
+
+    monkeypatch.setattr(
+        plugin_repository_module.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("不应走默认 urlopen")),
+    )
+    opener = Opener()
+    repository = PluginRepository("https://example.test/plugins.json", opener=opener)
+    assert repository.snapshot()["error"] is None
+
+    target = tmp_path / "plugin.zip"
+    plugin_repository_module._default_download(
+        "https://example.test/plugin.zip", target, len(package), opener=opener
+    )
+    assert target.read_bytes() == package
+    assert seen == [
+        ("https://example.test/plugins.json", 5),
+        ("https://example.test/plugin.zip", 5),
+    ]

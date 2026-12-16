@@ -268,7 +268,8 @@ def fetch_bundle(cdn: str, bundle: str, cache_dir, opener=None, sleep=time.sleep
                         f"bundle {url} SHA-256 不稳定:两次为 {first_mismatch} / {actual}"
                     )
             pathlib.Path(_extended_path(path.parent)).mkdir(parents=True, exist_ok=True)
-            pathlib.Path(_extended_path(path)).write_bytes(raw)
+            # 默认参数绑定本次的 raw:重试闭包不能捕获循环变量。
+            _retry_locked(lambda data=raw: pathlib.Path(_extended_path(path)).write_bytes(data))
             headers = getattr(resp, "headers", None)
             etag = (headers.get("ETag") if headers is not None else "") or ""
             _write_meta(path, etag.strip(), catalog_version)
@@ -349,6 +350,35 @@ def _write_meta(cache_path: pathlib.Path, etag: str, version: str) -> None:
         )
 
 
+#: 缓存文件被短暂占用(杀毒、索引器、同步盘)时的重试间隔(秒)。
+#: Windows 上这类占用通常几百毫秒内释放;一直占用就按原错误抛出。
+_CACHE_RETRY_DELAYS = (0.2, 0.5, 1.0)
+
+
+def _retry_locked(operation, sleep=time.sleep, delays=_CACHE_RETRY_DELAYS):
+    """执行一次缓存 I/O,遇到 ``PermissionError`` 按固定间隔重试。
+
+    Args:
+        operation: 无参数可调用对象,返回 I/O 结果。
+        sleep: 等待函数(测试注入 ``lambda seconds: None``)。
+        delays: 每次失败后的等待秒数;全部用完后仍失败就抛出。
+
+    Returns:
+        任意: ``operation`` 的返回值。
+
+    Raises:
+        PermissionError: 重试预算用完仍被占用。
+    """
+    for attempt in range(len(delays) + 1):
+        try:
+            return operation()
+        except PermissionError:
+            if attempt >= len(delays):
+                raise
+            sleep(delays[attempt])
+    raise AssertionError("unreachable")
+
+
 def _read_valid_cache(path: pathlib.Path, expected_sha256: str | None = None) -> bytes | None:
     """读缓存并校验(结构 + 预期哈希);坏缓存改名隔离。
 
@@ -361,13 +391,17 @@ def _read_valid_cache(path: pathlib.Path, expected_sha256: str | None = None) ->
         (后两种情况下缓存已被改名为 ``<name>.bad``,调用方应重新取包)。
     """
     extended_path = pathlib.Path(_extended_path(path))
-    if not extended_path.is_file() or extended_path.stat().st_size == 0:
+    if not extended_path.is_file():
         return None
-    raw = extended_path.read_bytes()
+    if _retry_locked(lambda: extended_path.stat().st_size) == 0:
+        return None
+    raw = _retry_locked(extended_path.read_bytes)
     ok, _why = check_bundle(raw)
     if ok and _hash_matches(raw, expected_sha256):
         return raw
-    os.replace(_extended_path(path), _extended_path(path.with_name(path.name + BAD_SUFFIX)))
+    _retry_locked(lambda: os.replace(
+        _extended_path(path), _extended_path(path.with_name(path.name + BAD_SUFFIX))
+    ))
     return None
 
 

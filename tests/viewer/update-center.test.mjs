@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
-  SIZE_UNKNOWN, appRollbackNotice, appStatusText, appUpdateAction, canInstallApp, canRollbackApp,
+  SIZE_UNKNOWN, appRollbackNotice, appStatusText, appUpdateAction, canInstallApp,
+  canReinstallApp, canRollbackApp,
   compareVersions, downloadPercent, formatBytes, gameSizeText, gameStatusText,
   hasPendingAppUpdate, isNewerVersion, parseAppUpdate, parseGameUpdates,
   parseReleaseInline, parseReleaseMarkdown, releaseNotesLines,
@@ -44,6 +45,7 @@ const EMPTY_APP = {
   download: { state: 'none', done: 0, total: 0, error: null },
   backup: null,
   lastResult: null,
+  installStartedAt: null,
   error: null,
 }
 
@@ -96,8 +98,19 @@ test('parseAppUpdate:正常文档保留版本、发布说明与下载/回滚字�
     download: { state: 'downloaded', done: 10485760, total: 10485760, error: null },
     backup: { available: true, version: '0.1.0', kind: 'source', path: 'E:\\backup' },
     lastResult: { ok: true, mode: 'install', version: '0.1.0', message: '', at: '2026-11-01T00:00:00Z' },
+    installStartedAt: null,
     error: null,
   })
+})
+
+test('parseAppUpdate:安装开始时间只在是字符串时保留', () => {
+  assert.equal(
+    appWith({ state: 'installing', installStartedAt: '2026-11-13T06:10:00Z' }).installStartedAt,
+    '2026-11-13T06:10:00Z',
+  )
+  for (const bad of [null, 5, {}, [], '   ']) {
+    assert.equal(appWith({ installStartedAt: bad }).installStartedAt, null)
+  }
 })
 
 test('parseAppUpdate:null、数组、坏字段与坏 release 都回落到安全默认值', () => {
@@ -439,6 +452,23 @@ test('更新主按钮先下载,下载完成后同一按钮改成安装', () => {
   assert.equal(appUpdateAction(appWith({ state: 'current' }), true).mode, 'none')
   assert.equal(appUpdateAction(appWith({ release: null }), true).mode, 'none')
   assert.equal(appUpdateAction(null, true).mode, 'none')
+})
+
+test('同版本已下载时提供重新安装入口', () => {
+  const same = appWith({
+    currentVersion: '0.2.0',
+    state: 'current',
+    release: Object.assign({}, APP_DOC.release, { version: '0.2.0' }),
+    download: { state: 'downloaded', done: 10, total: 10, error: null },
+  })
+  assert.equal(canReinstallApp(same), true)
+  assert.deepEqual(appUpdateAction(same, true), {
+    mode: 'reinstall', label: '重新安装 0.2.0', disabled: false,
+  })
+  assert.equal(appUpdateAction(same, false).disabled, true, '非本机不能重新安装')
+  assert.equal(canReinstallApp(Object.assign({}, same, { state: 'installing' })), false)
+  assert.equal(canReinstallApp(appWith({})), false, '有更高版本时走普通安装')
+  assert.equal(canReinstallApp(null), false)
 })
 
 test('状态文案覆盖主状态与未知值', () => {

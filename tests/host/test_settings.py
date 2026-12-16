@@ -144,6 +144,32 @@ def test_task_retention_accepts_boundaries_and_missing_key():
     assert Settings.from_dict({"port": 1234}).task_retention_days == 7
 
 
+def test_proxy_defaults_and_roundtrip(_settings_dir):
+    """代理缺省为自动检测；手动地址落盘时归一化成带协议的写法。"""
+    assert Settings().proxy_mode == "auto"
+    assert Settings().to_dict()["proxyMode"] == "auto"
+    assert Settings().to_dict()["proxyUrl"] == ""
+
+    save_settings(Settings(proxy_mode="manual", proxy_url="127.0.0.1:7890"))
+    loaded = load_settings()
+    assert loaded.proxy_mode == "manual"
+    assert loaded.proxy_url == "http://127.0.0.1:7890"
+
+
+def test_proxy_values_are_validated():
+    """模式只能是三个值；手动模式必须有合法地址。"""
+    for bad in (
+        {"proxyMode": "socks"},
+        {"proxyMode": 1},
+        {"proxyMode": "manual", "proxyUrl": ""},
+        {"proxyUrl": "socks5://127.0.0.1:7891"},
+        {"proxyUrl": 9},
+    ):
+        with pytest.raises(SettingsError):
+            Settings.from_dict(bad)
+    assert Settings.from_dict({"proxyMode": "off"}).proxy_mode == "off"
+
+
 def test_unknown_keys_ignored_future_proof():
     """未知键忽略(未来版本加字段,旧工具不炸);缺键取缺省。"""
     s = Settings.from_dict({"port": 2000, "futureFlag": {"x": 1}})

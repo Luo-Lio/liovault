@@ -126,6 +126,32 @@ def test_split_manifest_lists_shards(view_host, tmp_library_with_g0001):
         assert get(view_host, "/lib/" + shard["path"]).status == 200
 
 
+def test_entry_state_adds_source_and_incomplete(view_host, tmp_library_with_g0001):
+    """``?entryState=1`` 附带代际来源与不完整条目;默认不带,旧调用方不受影响。"""
+    _write_shards(tmp_library_with_g0001)
+
+    plain = json.loads(get(view_host, "/api/games/tskx/view").body)
+    assert "sourceIdentity" not in plain
+    assert "incomplete" not in plain
+
+    doc = json.loads(get(view_host, "/api/games/tskx/view?entryState=1").body)
+    assert doc["source"] == "split"
+    assert doc["sourceIdentity"] == {"asset_version": "v1", "catalog_hash": "h"}
+    assert doc["incomplete"] == []
+
+
+def test_entry_state_lists_incomplete_entries(view_host, tmp_library_with_g0001):
+    """不完整条目按 key 列出;观看层据此还原每条的 ``complete``。"""
+    _write_shards(tmp_library_with_g0001)
+    path = tmp_library_with_g0001 / "tskx" / "index" / "g0001.json"
+    index = json.loads(path.read_text(encoding="utf-8"))
+    index["entries"][0]["complete"] = False
+    path.write_text(json.dumps(index), encoding="utf-8")
+
+    doc = json.loads(get(view_host, "/api/games/tskx/view?entryState=1").body)
+    assert doc["incomplete"] == [index["entries"][0]["key"]]
+
+
 def test_missing_shards_falls_back_to_full_index(view_host):
     """旧代际没有 ``view/``:回 ``source: full`` 并指向完整索引,不让页面白屏。"""
     response = get(view_host, "/api/games/tskx/view")

@@ -19,7 +19,10 @@
       "counts": {"entries": 140792, "kinds": {"chara": 12000, ...}},
       "shards": [{"kind": "chara", "path": ".../view/chara.json", "entries": 12000},
                  {"kind": "voice", "path": ".../view/voice-a014.json", "entries": 120,
-                  "selector": "a014"}]
+                  "selector": "a014"}],
+      // 仅 ?entryState=1 且在分片有效时附加;取自完整索引,按代际缓存。
+      "sourceIdentity": {"asset_version": "...", "catalog_hash": "..."},
+      "incomplete": ["<不完整的条目 key>", ...]
     }
 
 ``source=full`` 时 ``shards`` 为空:更早的采集版本没有 ``view/``,
@@ -28,6 +31,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +43,80 @@ from core.library.manifest import read_manifest
 SCHEMA = 1
 
 
+#: 条目状态缓存上限:库清单每代换一次,只留最近几个代际的解析结果。
+_ENTRY_STATE_CACHE_MAX = 4
+#: 条目状态缓存:``(索引路径, mtime_ns, 大小)`` -> ``{"source", "incomplete"}``。
+#: 只存来源与不完整键,不保留整份索引;解析时的临时内存随函数返回释放。
+_ENTRY_STATE_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+#: 不完整条目超过这个数就不下发:上千条键的列表会让清单失去「比完整索引小」的意义。
+_ENTRY_STATE_INCOMPLETE_MAX = 20000
+
+
 class ViewNotFound(LookupError):
     """该游戏没有可用版本(未安装、清单里没条目、游戏树不存在)。"""
+
+
+def _entry_state(root: Path, row: Any) -> dict[str, Any] | None:
+    """从激活代际索引里取来源身份与不完整条目键。
+
+    观看层分片只带文件路径,不带 ``source`` 与 ``complete``;DOTABYSS 一类页面
+    需要它们判断派生文档身份和批量下载状态。这里按需读取一次完整索引,按
+    「路径 + mtime + 大小」缓存,同一代际后续请求不再解析。
+
+    Args:
+        root: 库根目录。
+        row: 清单里的游戏条目(带 ``index``)。
+
+    Returns:
+        dict | None: ``{"source": {...}, "incomplete": [...]}``;索引缺失、
+        写坏、来源不全或不完整条目过多时返回 ``None``(调用方不带这些字段,
+        观看层据此退回完整索引)。
+    """
+    relative = getattr(row, "index", None)
+    if not relative:
+        return None
+    path = root / relative
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    hit = _ENTRY_STATE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        with path.open(encoding="utf-8") as handle:
+            doc = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    source = doc.get("source")
+    entries = doc.get("entries")
+    if not isinstance(source, dict) or not isinstance(entries, list):
+        return None
+    asset_version = source.get("asset_version")
+    catalog_hash = source.get("catalog_hash")
+    if not isinstance(asset_version, str) or not asset_version:
+        return None
+    if not isinstance(catalog_hash, str) or not catalog_hash:
+        return None
+    incomplete = [
+        entry["key"]
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("key"), str)
+        and entry.get("complete") is not True
+    ]
+    if len(incomplete) > _ENTRY_STATE_INCOMPLETE_MAX:
+        return None
+    result = {
+        "source": {"asset_version": asset_version, "catalog_hash": catalog_hash},
+        "incomplete": incomplete,
+    }
+    if len(_ENTRY_STATE_CACHE) >= _ENTRY_STATE_CACHE_MAX:
+        _ENTRY_STATE_CACHE.pop(next(iter(_ENTRY_STATE_CACHE)))
+    _ENTRY_STATE_CACHE[key] = result
+    return result
 
 
 def _game_row(library_root: Path, game: str) -> Any:
@@ -90,12 +166,15 @@ def _relative(root: Path, path: Path) -> str:
         raise ViewNotFound("当前游戏目录不在资源库内") from exc
 
 
-def view_manifest(library_root: str | Path, game: str) -> dict:
+def view_manifest(library_root: str | Path, game: str, *, entry_state: bool = False) -> dict:
     """生成某游戏当前代际的观看层分片清单。
 
     Args:
         library_root: 库根目录。
         game: 游戏 id(调用方已校验过是注册游戏)。
+        entry_state: 有分片时是否附带 ``source`` 与 ``incomplete``。读取需要
+            解析一次完整索引,按代际缓存;不请求的调用方(例如 TSKX 的
+            上百 MB 索引)不付这份代价。
 
     Returns:
         dict: 见模块说明的文档形状;``source`` 为 ``"split"`` 或 ``"full"``。
@@ -140,15 +219,15 @@ def view_manifest(library_root: str | Path, game: str) -> dict:
         kinds[shard["kind"]] = kinds.get(shard["kind"], 0) + shard["entries"]
     public = []
     for shard in shards:
-        row = {
+        declaration = {
             "kind": shard["kind"],
             "path": f"derived/{game}/view/{shard['file']}",
             "entries": shard["entries"],
         }
         if "selector" in shard:
-            row["selector"] = shard["selector"]
-        public.append(row)
-    return {
+            declaration["selector"] = shard["selector"]
+        public.append(declaration)
+    result: dict[str, Any] = {
         **doc,
         "source": "split",
         "counts": {
@@ -157,3 +236,9 @@ def view_manifest(library_root: str | Path, game: str) -> dict:
         },
         "shards": public,
     }
+    if entry_state:
+        state = _entry_state(root, row)
+        if state is not None:
+            result["sourceIdentity"] = state["source"]
+            result["incomplete"] = state["incomplete"]
+    return result

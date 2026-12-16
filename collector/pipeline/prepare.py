@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,72 @@ from collector.pipeline.scope import Scope, _is_full_scope
 from core.library.presentation import summarize_failures
 from core.library.schema import GenerationIndex, ManifestGame, SourceRef
 
+#: verify_generation 报告缺文件的失败前缀(格式由 core.library.verify 定义)。
+_MISSING_PREFIX = "缺文件:条目 "
+
+
+def _missing_targets(failures: list[str]) -> list[tuple[str, str]] | None:
+    """从校验失败里取出 ``(条目 key, 文件路径)``。
+
+    Args:
+        failures: :class:`~core.library.verify.VerifyReport` 的失败清单。
+
+    Returns:
+        list | None: 全部都是缺文件时为解析结果;混有其它失败(字节数不符、
+        非法路径、依赖缺失等)时返回 ``None``,不能借「容忍缺文件」掩盖坏索引。
+    """
+    targets: list[tuple[str, str]] = []
+    for failure in failures:
+        if not isinstance(failure, str) or not failure.startswith(_MISSING_PREFIX):
+            return None
+        key, separator, path = failure[len(_MISSING_PREFIX):].partition(" -> ")
+        if not separator or not key or not path:
+            return None
+        targets.append((key, path))
+    return targets
+
+
+def _drop_missing(
+    index: GenerationIndex, targets: list[tuple[str, str]]
+) -> tuple[GenerationIndex, int] | None:
+    """去掉索引里确实缺文件的记录,返回可用索引与受影响条目数。
+
+    只有每一条缺文件记录都能在索引里原样找到时才返回结果:否则说明校验报告
+    与索引不是同一代,不能按它裁剪。仍剩文件的条目保留并把 ``complete`` 置
+    false,没有文件的条目整条移除。
+
+    Args:
+        index: 旧代际索引。
+        targets: :func:`_missing_targets` 的结果。
+
+    Returns:
+        tuple | None: ``(新索引, 受影响条目数)``;有对不上的记录时为 ``None``。
+    """
+    missing: dict[str, set[str]] = {}
+    for key, path in targets:
+        missing.setdefault(key, set()).add(path)
+    remaining = {key: set(paths) for key, paths in missing.items()}
+    entries = []
+    affected = 0
+    for entry in index.entries:
+        paths = remaining.get(entry.key)
+        if not paths:
+            entries.append(entry)
+            continue
+        files = [item for item in entry.files if item.path not in paths]
+        for item in entry.files:
+            if item.path in paths:
+                remaining[entry.key].discard(item.path)
+        if not files:
+            # 整条移除:没有文件的条目只会让下一次校验继续失败。
+            affected += 1
+            continue
+        affected += 1
+        entries.append(replace(entry, files=files, complete=False))
+    if any(remaining.values()):
+        return None
+    return replace(index, entries=entries), affected
+
 
 @dataclass(frozen=True)
 class GenerationPlan:
@@ -21,6 +87,7 @@ class GenerationPlan:
     old: GenerationIndex | None
     full_rebuild: bool
     source_changed: bool
+    dropped_missing: int = 0
 
 
 def plan_generation(
@@ -35,6 +102,7 @@ def plan_generation(
     rebuild_on_source_change: bool,
     allow_version_change: bool,
     verify: Callable[..., Any],
+    tolerate_missing: bool = False,
 ) -> GenerationPlan:
     """按源身份与模块能力决定是否沿用旧代际、是否整代重建。
 
@@ -49,6 +117,9 @@ def plan_generation(
         rebuild_on_source_change: 源身份变化时是否强制整代重建。
         allow_version_change: 是否允许跨资源版本切换。
         verify: 代际校验函数；由调用方注入，保留测试替换点。
+        tolerate_missing: ``True`` 时,旧代际校验若**只**因缺文件失败,就把这些
+            记录从旧索引裁掉后继续(误差关闭:报告与索引对不上、或还有别的
+            失败时仍抛错)。用于从「索引说已下载、文件却不在」的库里恢复。
 
     Returns:
         GenerationPlan: 旧索引、是否整代重建与源身份是否变化。
@@ -60,6 +131,22 @@ def plan_generation(
     """
     old: GenerationIndex | None = None
     source_changed = False
+    dropped_missing = 0
+
+    def recover(index: GenerationIndex, failures: list[str]) -> GenerationIndex | None:
+        """容忍缺文件时裁掉坏记录;不满足条件返回 None。"""
+        nonlocal dropped_missing
+        if not tolerate_missing:
+            return None
+        targets = _missing_targets(failures)
+        if targets is None:
+            return None
+        repaired = _drop_missing(index, targets)
+        if repaired is None:
+            return None
+        dropped_missing = repaired[1]
+        return repaired[0]
+
     if active is not None:
         if strict_identity:
             try:
@@ -93,10 +180,13 @@ def plan_generation(
                     root, game_id, active.generation, index=active_index
                 )
                 if not verification.ok:
-                    raise CorruptGenerationError(
-                        "合并前旧代际校验失败:"
-                        f"{active.generation}: {summarize_failures(verification.failures)}"
-                    )
+                    recovered = recover(active_index, verification.failures)
+                    if recovered is None:
+                        raise CorruptGenerationError(
+                            "合并前旧代际校验失败:"
+                            f"{active.generation}: {summarize_failures(verification.failures)}"
+                        )
+                    active_index = recovered
                 old = active_index
         else:
             current_source = active.source_asset_version
@@ -116,10 +206,13 @@ def plan_generation(
                 root, game_id, active.generation, index=active_index
             )
             if not verification.ok:
-                raise CorruptGenerationError(
-                    "合并前旧代际校验失败:"
-                    f"{active.generation}: {summarize_failures(verification.failures)}"
-                )
+                recovered = recover(active_index, verification.failures)
+                if recovered is None:
+                    raise CorruptGenerationError(
+                        "合并前旧代际校验失败:"
+                        f"{active.generation}: {summarize_failures(verification.failures)}"
+                    )
+                active_index = recovered
             old = active_index
     elif strict_identity and require_full_initial and not _is_full_scope(scope):
         raise ValueError(
@@ -133,4 +226,9 @@ def plan_generation(
             or (source_changed and rebuild_on_source_change)
         )
     )
-    return GenerationPlan(old=old, full_rebuild=full_rebuild, source_changed=source_changed)
+    return GenerationPlan(
+        old=old,
+        full_rebuild=full_rebuild,
+        source_changed=source_changed,
+        dropped_missing=dropped_missing,
+    )

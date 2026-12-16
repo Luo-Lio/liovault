@@ -79,7 +79,7 @@ PAYLOAD_KEYS = frozenset(
     {
         "game", "action", "update_mode", "selection", "story_keys",
         "package_path", "import_selection", "delete_package", "overlay",
-        "delete_characters", "delete_stories",
+        "delete_characters", "delete_stories", "repair_missing",
         *PAYLOAD_DEFAULTS,
     }
 )
@@ -269,6 +269,10 @@ def validate_payload(
         raise ValueError("overlay 必须是布尔值")
     if overlay and action:
         raise ValueError("overlay 只能用于普通采集,不能和 action 一起使用")
+    # 容忍旧代际缺文件:只在普通采集中有意义,且必须显式传布尔值。
+    repair_missing = payload.get("repair_missing", False)
+    if not isinstance(repair_missing, bool):
+        raise ValueError("repair_missing 必须是布尔值")
     module = module_resolver(game) if module_resolver is not None else None
 
     if action == "delete":
@@ -401,6 +405,8 @@ def validate_payload(
         result["selection"] = selection
     if story_keys:
         result["story_keys"] = story_keys
+    if repair_missing:
+        result["repair_missing"] = True
     return result
 
 
@@ -816,6 +822,7 @@ def make_runner(
             # 首次采集与整代重建仍由流水线要求全部成功。
             partial_downloads=action == "update",
             overlay=overlay,
+            tolerate_missing=bool(payload.get("repair_missing", False)),
             document=document,
             module=_collect_module(
                 game,

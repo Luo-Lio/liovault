@@ -149,6 +149,7 @@ def test_validate_payload_applies_defaults_and_boundaries():
         {"game": "tskx", "allow_version_change": "yes"},
         {"game": "tskx", "overlay": "yes"},
         {"game": "tskx", "overlay": True, "action": "update", "update_mode": "full"},
+        {"game": "tskx", "repair_missing": "yes"},
         {"game": ""},
         {"game": "other"},
     ):
@@ -173,6 +174,12 @@ def test_validate_payload_repair_accepts_only_game_and_action():
             validate_payload(
                 {"game": "tskx", "action": "repair", field: value}, {"tskx"}
             )
+
+
+def test_validate_payload_repair_missing_is_opt_in_boolean():
+    """``repair_missing`` 只在显式传 true 时下发,缺省不改 payload 形状。"""
+    assert validate_payload({"game": "tskx", "repair_missing": True}, {"tskx"})["repair_missing"] is True
+    assert "repair_missing" not in validate_payload({"game": "tskx"}, {"tskx"})
 
 
 def test_validate_payload_accepts_assets_prefixes_in_order():

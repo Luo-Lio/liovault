@@ -61,6 +61,45 @@ test('有分片:逐片取回并拼成条目表,顺序沿用清单', async () => 
   ])
 })
 
+test('entryState:带来源身份,并按不完整键还原 complete', async () => {
+  const seen = []
+  const fetchImpl = fakeFetch({
+    [`/api/games/${GAME}/view?entryState=1`]: {
+      ...manifest([{ kind: 'chara', path: `derived/${GAME}/view/chara.json`, entries: 2 }]),
+      sourceIdentity: { asset_version: 'v1', catalog_hash: 'h1' },
+      incomplete: ['b'],
+    },
+    [`${ROOT}/derived/${GAME}/view/chara.json`]: {
+      schema: 1, game: GAME, generation: GEN, kind: 'chara', entries: [entry('a'), entry('b')],
+    },
+  }, seen)
+
+  const view = await loadViewIndex(ROOT, GAME, GEN, { fetchImpl, entryState: true })
+  assert.equal(seen[0], `/api/games/${GAME}/view?entryState=1`)
+  assert.deepEqual(view.sourceIdentity, { asset_version: 'v1', catalog_hash: 'h1' })
+  assert.equal(view.entryState, true)
+  assert.deepEqual(view.entries.map((row) => [row.key, row.complete]), [['a', true], ['b', false]])
+})
+
+test('entryState 形状不对:忽略状态字段,分片照常可用', async () => {
+  const fetchImpl = fakeFetch({
+    [`/api/games/${GAME}/view?entryState=1`]: {
+      ...manifest([{ kind: 'chara', path: `derived/${GAME}/view/chara.json`, entries: 1 }]),
+      sourceIdentity: { asset_version: '', catalog_hash: 'h1' },
+      incomplete: 'b',
+    },
+    [`${ROOT}/derived/${GAME}/view/chara.json`]: {
+      schema: 1, game: GAME, generation: GEN, kind: 'chara', entries: [entry('a')],
+    },
+  })
+
+  const view = await loadViewIndex(ROOT, GAME, GEN, { fetchImpl, entryState: true })
+  assert.equal(view.source, 'split')
+  assert.equal(view.sourceIdentity, undefined)
+  assert.equal(view.entryState, undefined)
+  assert.equal(Object.hasOwn(view.entries[0], 'complete'), false)
+})
+
 test('同类多片(语音按前缀拆):counts 按 kind 累加', async () => {
   const shards = [
     { kind: 'chara', path: `derived/${GAME}/view/chara.json`, entries: 1 },

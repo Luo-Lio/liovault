@@ -3647,7 +3647,24 @@ body.home-page .conn-field input {
   font-size: 12.5px;
 }
 body.home-page .conn-field input:focus-visible { outline-offset: 1px; border-color: var(--accent); }
+body.home-page .conn-field select {
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+}
+body.home-page .conn-field select:focus-visible { outline-offset: 1px; border-color: var(--accent); }
+body.home-page .conn-field input:disabled { opacity: .55; }
 body.home-page .conn-form .btn { justify-self: start; }
+body.home-page .conn-block-wide { grid-column: 1 / -1; }
+body.home-page .conn-proxy-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+body.home-page .conn-proxy-row .conn-field { flex: 1 1 170px; min-width: 0; }
+body.home-page .conn-proxy-row .conn-field-url { flex: 2 1 260px; }
+body.home-page .conn-proxy-row .btn { height: 36px; }
 body.home-page .conn-pairing {
   display: grid;
   gap: 6px;

@@ -229,7 +229,8 @@ export function isNewerVersion(candidate, current) {
  * @returns {{enabled: boolean, repo: string, currentVersion: string,
  *   kind: string, installRoot: string, state: string, checkedAt: string|null,
  *   release: object|null, download: object, backup: object|null,
- *   lastResult: object|null, error: string|null}} 规范化后的状态。
+ *   lastResult: object|null, installStartedAt: string|null,
+ *   error: string|null}} 规范化后的状态。
  * 时间 O(1)，空间 O(1)。
  */
 export function parseAppUpdate(doc) {
@@ -246,6 +247,7 @@ export function parseAppUpdate(doc) {
     download: normalizeDownload(source.download),
     backup: normalizeBackup(source.backup),
     lastResult: normalizeLastResult(source.lastResult),
+    installStartedAt: text(source.installStartedAt) || null,
     error: text(source.error) || null,
   }
 }
@@ -455,15 +457,41 @@ export function hasPendingAppUpdate(doc) {
 }
 
 /**
+ * 判断是否可以用已下载的同版本包重新安装。
+ *
+ * 安装失败或程序文件损坏后，更新中心仍留着校验过的包；此时版本已与发布
+ * 版本相同，普通的「安装」入口不会再出现，需要单独的修复入口。
+ * @param {unknown} doc - `parseAppUpdate` 的结果。
+ * @returns {boolean} 有同版本已下载包时返回 true。
+ */
+export function canReinstallApp(doc) {
+  if (!isObject(doc) || !isObject(doc.release) || !isObject(doc.download)) return false
+  const version = text(doc.release.version)
+  const current = text(doc.currentVersion)
+  if (!version || !current) return false
+  if (compareVersions(version, current) !== 0) return false
+  if (doc.download.state !== "downloaded") return false
+  return doc.state !== "installing" && doc.state !== "downloading" && doc.state !== "checking"
+}
+
+/**
  * 计算更新主按钮的文案与动作。
  *
  * 未下载时是下载按钮；下载中、安装中禁用并显示进度；下载完成后同一位置
- * 换成安装按钮。没有更高版本时返回 `none`，调用方应隐藏按钮。
+ * 换成安装按钮。同版本已下载时给「重新安装」。没有可用动作时返回 `none`，
+ * 调用方应隐藏按钮。
  * @param {unknown} doc - `parseAppUpdate` 的结果。
  * @param {unknown} local - 是否本机访问。
  * @returns {{mode: string, label: string, disabled: boolean}} 按钮状态。
  */
 export function appUpdateAction(doc, local) {
+  if (isObject(doc) && canReinstallApp(doc)) {
+    return {
+      mode: "reinstall",
+      label: "重新安装 " + text(doc.release.version),
+      disabled: local !== true,
+    }
+  }
   if (!isObject(doc) || !hasPendingAppUpdate(doc)) {
     return { mode: "none", label: "", disabled: true }
   }

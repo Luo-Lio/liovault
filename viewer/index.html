@@ -706,6 +706,27 @@
             <ul class="conn-devices" id="settingsDeviceList" aria-label="已配对设备"></ul>
             <p class="conn-empty" id="settingsDeviceEmpty" role="status">还没有已配对的设备</p>
           </div>
+
+          <div class="conn-block conn-block-wide">
+            <h4>更新代理</h4>
+            <p class="conn-hint">程序更新与插件更新使用的网络出口。开着 VPN 却提示网络不通时，先选「自动检测系统代理」；检测不到（例如浏览器插件或 PAC 代理）再选手动填写，填 VPN 客户端的 HTTP 代理地址，常见为 127.0.0.1:7890。</p>
+            <div class="conn-proxy-row">
+              <label class="conn-field" for="settingsProxyMode">
+                <span>代理方式</span>
+                <select id="settingsProxyMode">
+                  <option value="auto">自动检测系统代理</option>
+                  <option value="manual">手动填写</option>
+                  <option value="off">不使用代理</option>
+                </select>
+              </label>
+              <label class="conn-field conn-field-url" for="settingsProxyUrl">
+                <span>代理地址</span>
+                <input id="settingsProxyUrl" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:7890" />
+              </label>
+              <button class="btn btn-primary" type="button" id="settingsProxySave">保存</button>
+            </div>
+            <p class="settings-note" id="settingsProxyStatus" role="status"></p>
+          </div>
         </div>
 
         <div class="setting-row conn-session">

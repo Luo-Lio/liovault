@@ -529,6 +529,53 @@ def test_merge_refuses_when_current_generation_is_corrupt(tmp_path, cache_root):
     assert not (lib / "tskx" / "index" / "g0002.json").exists()        # 没有留下新索引
 
 
+def test_tolerate_missing_drops_dead_old_entries_and_recovers(
+    tmp_path, cache_root, tmp_library_with_g0001
+):
+    """旧索引指向的文件已不在:容忍模式裁掉该记录并重新导出,不整批失败。"""
+    bundle = cache_root / "bundle" / KNOWN_BUNDLE
+    if not bundle.is_file():
+        pytest.skip("未缓存 stills bundle")
+    index_path = tmp_library_with_g0001 / "tskx" / "index" / "g0001.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    relative = index["entries"][0]["files"][0]["path"]
+    (tmp_library_with_g0001 / "tskx" / relative).unlink()
+
+    with pytest.raises(CorruptGenerationError):
+        collect(
+            tmp_library_with_g0001, "tskx", Scope(groups=[KNOWN_GROUP]), "https://example.invalid/",
+            cache_root / "bundle", _manifest_file(tmp_path, name="m1.json"),
+            report_path=tmp_path / "r1.json",
+        )
+    generation = collect(
+        tmp_library_with_g0001, "tskx", Scope(groups=[KNOWN_GROUP]), "https://example.invalid/",
+        cache_root / "bundle", _manifest_file(tmp_path, name="m2.json"),
+        report_path=tmp_path / "r2.json", tolerate_missing=True,
+    )
+    assert generation.generation == "g0002"
+    assert verify_generation(tmp_library_with_g0001, "tskx", "g0002").ok
+
+
+def test_tolerate_missing_rejects_failures_that_do_not_match_index(
+    tmp_path, tmp_library_with_g0001, monkeypatch
+):
+    """校验报告里的缺文件记录对不上索引时不能裁剪:仍是坏索引,必须拒绝。"""
+
+    def fake_verify(*_args, **_kwargs):
+        return VerifyReport(
+            ok=False, checked=0,
+            failures=["缺文件:条目 not-in-index -> assets/nope.png"], warnings=[],
+        )
+
+    monkeypatch.setattr("collector.pipeline.run.verify_generation", fake_verify)
+    with pytest.raises(CorruptGenerationError):
+        collect(
+            tmp_library_with_g0001, "tskx", Scope(groups=[KNOWN_GROUP]), "https://example.invalid/",
+            tmp_path / "cache", _manifest_file(tmp_path), report_path=tmp_path / "r.json",
+            tolerate_missing=True,
+        )
+
+
 def test_merge_failure_message_is_bounded(tmp_path, tmp_library_with_g0001, monkeypatch):
     """旧代际缺上百个文件时,异常只带摘要,不把完整清单写进内存与 stderr。"""
     failures = [f"缺文件:条目 {index} -> assets/{index}.png" for index in range(500)]

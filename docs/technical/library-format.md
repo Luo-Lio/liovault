@@ -62,7 +62,7 @@ DOTABYSS 的 `derived/catalog.json` 里，`roster` 行除主数据登记的 `ski
 
 `<game>/index/<generation>.json` 是采集侧的完整账本，条目多、字段全。稳定 URL `/lib/derived/<game>/index.json` 按清单指向当前索引。观看层可以按需读取派生索引：
 
-- `<game>/view/*.json`：按资源类别拆分的播放索引，播放层通过 `/api/games/<game>/view` 获取清单，再从 `/lib/derived/<game>/view/` 取对应分片。
+- `<game>/view/*.json`：按资源类别拆分的播放索引，播放层通过 `/api/games/<game>/view` 获取清单，再从 `/lib/derived/<game>/view/` 取对应分片。清单带 `?entryState=1` 时还会从激活代际索引读取来源身份 `sourceIdentity` 与不完整条目键 `incomplete`，供需要 `complete` 标记的页面还原条目状态；读取结果按代际在进程内缓存，不改变分片本身。
 - `<game>/derived/view/index.json`：供 TSKX 主页使用的精简视觉索引，只保留观看层读取的 `key`、`kind`、`group`、`tags` 与文件的 `role`、`path`；`counts` 记录完整索引条目总数。剧情语音只保留 `counts.storyVoiceNames` 计数，页面按音频解析表查具体语音，不再重复列出十几万条主干名。
 - `<game>/derived/view/bookvoices.json`：图鉴语音（`Sound/Voice/<单位>/`），按单位登记语音 ID 与落盘路径，角色详情打开时才取。
 - `<game>/derived/view/audio.json`：全部语音的文件主干名与落盘路径，开始播放剧情时才取。

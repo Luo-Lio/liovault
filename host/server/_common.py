@@ -55,7 +55,8 @@ def merge_settings_doc(current: Settings, patch: dict) -> Settings:
     doc = current.to_dict()
     doc.pop("schema", None)
     for key in (
-        "port", "lanEnabled", "lanAddress", "downloadWorkers", "taskRetentionDays"
+        "port", "lanEnabled", "lanAddress", "downloadWorkers", "taskRetentionDays",
+        "proxyMode", "proxyUrl",
     ):
         if key in patch:
             doc[key] = patch[key]

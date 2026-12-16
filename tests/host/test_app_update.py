@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import threading
 import zipfile
 from pathlib import Path
@@ -18,6 +19,7 @@ from host.app_update import (
     _REQUIRED_SOURCE_FILES,
     AppUpdateError,
     AppUpdateService,
+    _link_or_copy,
     _safe_extract_zip,
 )
 
@@ -516,3 +518,162 @@ def test_prepare_install_onedir_zip_refused_for_onefile_layout(tmp_path, monkeyp
         service._prepare_install(
             _release_candidate("frozen", payload), _onedir_zip_asset(payload), download
         )
+
+
+def test_link_or_copy_accepts_copytree_string_paths(tmp_path):
+    """copytree 的 copy_function 收到字符串路径;按 Path 假设会抛 AttributeError。"""
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "runtime.dll").write_bytes(b"runtime")
+
+    shutil.copytree(source, tmp_path / "helper", copy_function=_link_or_copy)
+
+    assert (tmp_path / "helper" / "runtime.dll").read_bytes() == b"runtime"
+
+
+def _onedir_release(payload, version="0.7.23"):
+    asset = _onedir_zip_asset(payload)
+    release = UpdateRelease(
+        version=version,
+        notes="",
+        published_at="2026-12-16T00:00:00Z",
+        destructive=False,
+        min_version="",
+        assets={"frozen": asset},
+        key_id="",
+    )
+    return ReleaseCandidate(
+        release=release,
+        tag=f"v{version}",
+        html_url="https://example.test/releases/tag/v0.7.23",
+        published_at=release.published_at,
+        asset_urls={"frozen": "https://example.test/package"},
+    )
+
+
+def test_install_unexpected_helper_error_resets_installing(tmp_path, monkeypatch):
+    """helper 准备阶段抛未预期异常时必须复位状态并清掉暂存目录,不能永远停在安装中。"""
+    service, _app_dir = _onedir_service(tmp_path, monkeypatch, "onedir")
+    service.repo_name = "example/repo"
+    payload = _source_zip({"dsv.exe": b"MZnew", "_internal/base_library.zip": b"runtime"})
+    candidate = _onedir_release(payload)
+    service.release_fetcher = lambda *args, **kwargs: candidate
+    service.opener = _Opener(payload)
+    service.check()
+    service.download()
+    _wait_download(service)
+
+    def broken_helper():
+        raise AttributeError("'str' object has no attribute 'parent'")
+
+    monkeypatch.setattr(service, "_prepare_helper_exe", broken_helper)
+    with pytest.raises(AppUpdateError) as excinfo:
+        service.install("0.7.23")
+
+    assert excinfo.value.status == 500
+    assert "AttributeError" in str(excinfo.value)
+    status = service.status()
+    assert status["state"] != "installing"
+    assert status["installStartedAt"] is None
+    assert list(tmp_path.glob(".liovault-update-*")) == [], "失败的暂存目录要清掉"
+
+
+def test_install_onefile_helper_error_removes_staged_exe(tmp_path, monkeypatch):
+    """单文件版的暂存 exe 在 helper 准备失败时也要删除,不留垃圾。"""
+    service, _app_dir = _onedir_service(tmp_path, monkeypatch, "onefile")
+    service.repo_name = "example/repo"
+    payload = b"MZnew" * 64
+    candidate = _release_candidate("frozen", payload, version="0.7.23")
+    service.release_fetcher = lambda *args, **kwargs: candidate
+    service.opener = _Opener(payload)
+    service.check()
+    service.download()
+    _wait_download(service)
+
+    def broken_helper():
+        raise AttributeError("boom")
+
+    monkeypatch.setattr(service, "_prepare_helper_exe", broken_helper)
+    with pytest.raises(AppUpdateError):
+        service.install("0.7.23")
+
+    assert list(tmp_path.glob(".liovault-update-*")) == []
+
+
+def test_same_version_download_reports_current_and_can_reinstall(tmp_path):
+    """同版本的包还在下载目录时显示已是最新,但允许重新安装修复。"""
+    install_root = _make_source_install(tmp_path)
+    payload = _source_zip(dict.fromkeys(_REQUIRED_SOURCE_FILES, b"x"))
+    candidate = _release_candidate("source", payload, version="0.1.0")
+    commands = []
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=install_root,
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        opener=_Opener(payload),
+        release_fetcher=lambda *args, **kwargs: candidate,
+        spawn=lambda command, **kwargs: commands.append(command),
+        shutdown=lambda: None,
+        restart_args=["python", "-m", "collector.cli", "serve"],
+    )
+    service.check()
+    service.download()
+    _wait_download(service)
+    status = service.check()
+    assert status["download"]["state"] == "downloaded"
+    assert status["state"] == "current", "同版本不能显示成已下载待安装"
+
+    service.install("0.1.0")
+    assert len(commands) == 1, "同版本允许重新安装"
+
+
+def test_install_lower_version_is_still_refused(tmp_path):
+    """低于当前版本的包仍然拒绝安装。"""
+    install_root = _make_source_install(tmp_path)
+    payload = _source_zip(dict.fromkeys(_REQUIRED_SOURCE_FILES, b"x"))
+    candidate = _release_candidate("source", payload, version="0.1.0")
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=install_root,
+        kind="source",
+        version="0.2.0",
+        repo="example/repo",
+        opener=_Opener(payload),
+        release_fetcher=lambda *args, **kwargs: candidate,
+        spawn=lambda *args, **kwargs: None,
+    )
+    service.check()
+    service.download()
+    _wait_download(service)
+    with pytest.raises(AppUpdateError) as excinfo:
+        service.install("0.1.0")
+    assert excinfo.value.status == 409
+
+
+def test_install_exposes_install_started_at(tmp_path):
+    """安装中状态带开始时间,页面刷新后仍能判断等待是否超时。"""
+    install_root = _make_source_install(tmp_path)
+    payload = _source_zip(dict.fromkeys(_REQUIRED_SOURCE_FILES, b"new"))
+    candidate = _release_candidate("source", payload)
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=install_root,
+        kind="source",
+        version="0.1.0",
+        repo="example/repo",
+        opener=_Opener(payload),
+        release_fetcher=lambda *args, **kwargs: candidate,
+        spawn=lambda command, **kwargs: None,
+        shutdown=lambda: None,
+        restart_args=["python", "-m", "collector.cli", "serve"],
+    )
+    service.check()
+    service.download()
+    _wait_download(service)
+
+    status = service.install("0.2.0")
+
+    assert status["state"] == "installing"
+    assert status["installStartedAt"]

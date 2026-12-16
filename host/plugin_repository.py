@@ -260,13 +260,20 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _default_fetch_json(url: str) -> object:
+def _open(request, timeout: float, opener):
+    """用注入的 opener 打开请求;没有时走 urllib 默认(系统代理)。"""
+    if opener is None:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return opener.open(request, timeout=timeout)
+
+
+def _default_fetch_json(url: str, opener=None) -> object:
     request = urllib.request.Request(
         url,
         headers={"User-Agent": f"LioVault/{APP_VERSION}", "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with _open(request, 5, opener) as response:
             final_url = urllib.parse.urlsplit(response.geturl())
             if final_url.scheme != "https":
                 raise PluginRepositoryError("在线插件清单重定向到非 HTTPS 地址，已拒绝读取。")
@@ -292,10 +299,11 @@ def _default_download(
     target: Path,
     max_bytes: int,
     progress: Callable[[int, int | None], None] | None = None,
+    opener=None,
 ) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": f"LioVault/{APP_VERSION}"})
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with _open(request, 5, opener) as response:
             final_url = urllib.parse.urlsplit(response.geturl())
             if final_url.scheme != "https":
                 raise PluginRepositoryError("插件包重定向到非 HTTPS 地址，已拒绝下载。")
@@ -332,11 +340,21 @@ class PluginRepository:
         *,
         fetch_json: Callable[[str], object] | None = None,
         download: Callable[..., None] | None = None,
+        opener=None,
     ) -> None:
         self.index_url = index_url
-        self._fetch_json = fetch_json or _default_fetch_json
-        self._download = download or _default_download
-        self._download_supports_progress = download is None
+        # opener 决定清单与插件包的出口(可走代理);自定义取数函数不受影响。
+        self._fetch_json = fetch_json or (
+            lambda url: _default_fetch_json(url, opener)
+        )
+        if download is None:
+            self._download = lambda url, target, max_bytes, progress=None: _default_download(
+                url, target, max_bytes, progress, opener
+            )
+            self._download_supports_progress = True
+        else:
+            self._download = download
+            self._download_supports_progress = False
         self._lock = threading.Lock()
         self._cached_plugins: list[dict] | None = None
         self._fetched_at: str | None = None

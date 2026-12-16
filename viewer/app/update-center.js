@@ -1,7 +1,7 @@
 import {
-  appRollbackNotice, appStatusText, appUpdateAction, canInstallApp, canRollbackApp,
-  downloadPercent, formatBytes, hasPendingAppUpdate, isNewerVersion, parseAppUpdate,
-  parseReleaseMarkdown, SIZE_UNKNOWN,
+  appRollbackNotice, appStatusText, appUpdateAction, canInstallApp, canReinstallApp,
+  canRollbackApp, downloadPercent, formatBytes, hasPendingAppUpdate, isNewerVersion,
+  parseAppUpdate, parseReleaseMarkdown, SIZE_UNKNOWN,
 } from "./core/update-center.js"
 
 /**
@@ -14,8 +14,11 @@ import {
 
 const DOWNLOAD_POLL_MS = 800
 const INSTALL_POLL_MS = 2000
-const INSTALL_WAIT_MS = 180000
+// helper 自身最多等旧进程 300 秒退出,再加两次重命名重试与重启;留到 7 分钟。
+// 低于这个值会在正常安装还没结束时误报超时。
+const INSTALL_WAIT_MS = 420000
 const INSTALL_SETTLE_MS = 4000
+const INSTALL_TIMEOUT_TEXT = "等待服务重启超时，请刷新页面确认版本。"
 const STARTUP_POLL_MS = 2000
 const STARTUP_POLL_LIMIT = 30
 const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
@@ -309,6 +312,7 @@ export function createUpdateCenter(options = {}) {
   let installing = false
   let installingMode = "install"
   let installingAt = 0
+  let installTimedOut = false
   let autoChecked = false
   let startupTimer = 0
   let startupAttempt = 0
@@ -362,6 +366,21 @@ export function createUpdateCenter(options = {}) {
   }
 
   /**
+   * 本次安装开始的时刻(毫秒)。
+   *
+   * 优先用本页按下安装时记录的时间,其次用服务端状态里的 `installStartedAt`;
+   * 页面刷新后本地记录丢失,服务端时间仍能判断等待是否超时。
+   * @returns {number} 毫秒时间戳;两处都未知时为 0。
+   */
+  function installingSince() {
+    const stamps = []
+    if (installing && installingAt > 0) stamps.push(installingAt)
+    const server = appDoc && appDoc.installStartedAt ? Date.parse(appDoc.installStartedAt) : NaN
+    if (Number.isFinite(server)) stamps.push(server)
+    return stamps.length ? Math.min(...stamps) : 0
+  }
+
+  /**
    * 主页与设置共用的程序状态文案。
    * @param {object|null} doc - 程序更新状态。
    * @returns {{message: string, tone: "ok"|"warn"|"error"|""}} 文案与语气。
@@ -376,6 +395,13 @@ export function createUpdateCenter(options = {}) {
     }
     const release = doc.release
     if (release && release.version && isNewerVersion(release.version, doc.currentVersion)) {
+      // 安装中优先于「已下载」:安装期间下载状态仍是 downloaded,先判它会把
+      // 「正在安装」显示成「待安装」。
+      if (installingNow()) {
+        return installTimedOut
+          ? { message: INSTALL_TIMEOUT_TEXT, tone: "error" }
+          : { message: "正在安装程序更新…", tone: "warn" }
+      }
       if (downloadingNow()) {
         const percent = downloadPercent(doc)
         return {
@@ -385,9 +411,6 @@ export function createUpdateCenter(options = {}) {
       }
       if (doc.download.state === "downloaded") {
         return { message: "程序更新已下载，待安装 v" + release.version, tone: "warn" }
-      }
-      if (installingNow()) {
-        return { message: "正在安装程序更新…", tone: "warn" }
       }
       return { message: "有新版本 v" + release.version, tone: "warn" }
     }
@@ -586,8 +609,9 @@ export function createUpdateCenter(options = {}) {
       el.settingsBanner.hidden = !release
       if (release) {
         let label = "v" + release.version + " 可用"
-        if (installingNow()) label = "正在安装 v" + release.version
-        else if (doc.download.state === "downloaded") label = "v" + release.version + " 已下载，待安装"
+        if (installingNow()) {
+          label = installTimedOut ? "安装可能未完成" : "正在安装 v" + release.version
+        } else if (doc.download.state === "downloaded") label = "v" + release.version + " 已下载，待安装"
         else if (downloadingNow()) {
           const percent = downloadPercent(doc)
           label = "正在下载 v" + release.version + (percent === null ? "…" : " " + percent + "%")
@@ -612,7 +636,7 @@ export function createUpdateCenter(options = {}) {
     })
 
     if (el.settingsInstalling) {
-      el.settingsInstalling.hidden = !installingNow()
+      el.settingsInstalling.hidden = !installingNow() || installTimedOut
       el.settingsInstalling.textContent = installingMode === "rollback"
         ? "正在回滚，页面会短暂断开。"
         : "正在安装，页面会短暂断开。"
@@ -868,6 +892,7 @@ export function createUpdateCenter(options = {}) {
     installing = true
     installingMode = mode
     installingAt = Date.now()
+    installTimedOut = false
     if (appDoc) appDoc.state = "installing"
     loadError = ""
     actionError = ""
@@ -896,6 +921,29 @@ export function createUpdateCenter(options = {}) {
       action: () => requestJSON("/api/update/app/install", {
         method: "POST",
         body: JSON.stringify({ confirm: release.version }),
+      }),
+      onDone: () => beginInstalling("install"),
+    })
+  }
+
+  /**
+   * 用已下载的同版本包重新安装（安装失败或程序文件损坏时的修复入口）。
+   * @param {Element} [trigger] - 触发按钮。
+   * @returns {void}
+   */
+  function applyAppReinstall(trigger) {
+    if (!appDoc || !appDoc.release || !canReinstallApp(appDoc)) return
+    const version = appDoc.release.version
+    openDialog({
+      danger: false,
+      trigger,
+      title: "重新安装 " + version,
+      lede: "会用已下载的 " + version + " 程序包覆盖当前安装，安装前会备份当前版本。",
+      note: "安装期间服务会重启，页面会短暂断开。",
+      confirmLabel: "确认重新安装",
+      action: () => requestJSON("/api/update/app/install", {
+        method: "POST",
+        body: JSON.stringify({ confirm: version }),
       }),
       onDone: () => beginInstalling("install"),
     })
@@ -1005,6 +1053,7 @@ export function createUpdateCenter(options = {}) {
   function primaryAction(trigger) {
     const action = appUpdateAction(appDoc, localValue)
     if (action.mode === "install") applyAppUpdate(trigger)
+    else if (action.mode === "reinstall") applyAppReinstall(trigger)
     else if (action.mode === "download") downloadApp()
   }
 
@@ -1017,16 +1066,17 @@ export function createUpdateCenter(options = {}) {
     pollTimer = 0
     if (!modalOpen && !settingsVisible()) return
     if (installingNow()) {
-      if (installing && Date.now() - installingAt > INSTALL_WAIT_MS) {
-        installing = false
-        if (appDoc) appDoc.state = "error"
-        actionError = "等待服务重启超时，请刷新页面确认版本。"
+      const since = installingSince()
+      if (!installTimedOut && since > 0 && Date.now() - since > INSTALL_WAIT_MS) {
+        // 只标记超时并继续轮询,不改状态:服务恢复后同一页能自动回到正常。
+        installTimedOut = true
+        actionError = INSTALL_TIMEOUT_TEXT
         renderAll()
-        return
       }
       pollTimer = window.setTimeout(pollApp, INSTALL_POLL_MS)
       return
     }
+    installTimedOut = false
     if (downloadingNow()) {
       pollTimer = window.setTimeout(pollApp, DOWNLOAD_POLL_MS)
     }
@@ -1055,6 +1105,10 @@ export function createUpdateCenter(options = {}) {
           } else {
             toast("服务已恢复，请确认当前版本。")
           }
+        }
+        if (next.state !== "installing") {
+          installTimedOut = false
+          if (actionError === INSTALL_TIMEOUT_TEXT) actionError = ""
         }
         if (wasDownloading && next.download.state === "downloaded") {
           toast("更新已下载，可以安装。")

@@ -111,6 +111,17 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _describe_error(exc: BaseException) -> str:
+    """生成给界面看的异常说明。
+
+    已知的错误类型本身就是可读中文,直接用原文;未预期的异常带上类型名,
+    否则只剩一句 ``'str' object has no attribute 'parent'`` 无从判断。
+    """
+    if isinstance(exc, (AppUpdateError, OSError, ValueError, TypeError)):
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _remove_tree(path: Path) -> None:
     """删除暂存目录;失败不阻断主流程,由下一次安装覆盖。"""
     if path.is_dir():
@@ -124,7 +135,13 @@ def _copy_file(source: Path, destination: Path) -> None:
 
 
 def _link_or_copy(source: Path, destination: Path) -> None:
-    """优先硬链接、失败退回复制(供 copytree 的 copy_function)。"""
+    """优先硬链接、失败退回复制(供 copytree 的 copy_function)。
+
+    ``shutil.copytree`` 调用 copy_function 时传的是 ``os.path.join`` 得到的
+    字符串,不是 Path;这里先归一化,否则取 ``destination.parent`` 会抛
+    ``AttributeError``。
+    """
+    destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.link(source, destination)
@@ -341,12 +358,18 @@ class AppUpdateService:
             download_error = self._download_error if same_release_repo else None
             installing = self._installing
             install_error = self._install_error
+            install_started_at = self._install_started_at if installing else None
 
         state = "idle"
         error = None
         release_doc = None
         asset = None
+        newer = False
         if release is not None:
+            try:
+                newer = app_version.is_newer(release.release.version, self.version)
+            except ValueError:
+                newer = False
             try:
                 asset = release.asset(self.kind)
             except ReleaseError:
@@ -364,6 +387,10 @@ class AppUpdateService:
         if installing:
             state = "installing"
             error = install_error
+        elif release is not None and not newer:
+            # 已是最新:下载目录里可能还留着同版本的包(安装后未清理),
+            # 不能据此显示成「已下载,待安装」。
+            state = "current"
         elif download_state == "downloading":
             state = "downloading"
         elif download_state == "downloaded":
@@ -372,13 +399,7 @@ class AppUpdateService:
             state = "error"
             error = check_error
         elif release is not None:
-            try:
-                newer = app_version.is_newer(release.release.version, self.version)
-            except ValueError:
-                newer = False
-            if not newer:
-                state = "current"
-            elif asset is None:
+            if asset is None:
                 state = "error"
                 error = f"这次发布没有提供 {self.kind} 程序包"
             else:
@@ -403,6 +424,8 @@ class AppUpdateService:
             },
             "backup": backup,
             "lastResult": self._last_result(),
+            # 安装开始的时刻:页面刷新后仍能据此判断等待是否已经超时。
+            "installStartedAt": install_started_at,
             "error": error,
         }
 
@@ -675,7 +698,14 @@ class AppUpdateService:
                 raise AppUpdateError(409, "请先检查更新")
             if confirm != release.release.version:
                 raise AppUpdateError(400, "confirm 必须是更新清单里的版本号")
-            if not app_version.is_newer(release.release.version, self.version):
+            # 同版本允许「重新安装」:上次安装失败或程序文件损坏时,用已下载并
+            # 校验过的同版本包覆盖修复。更低版本仍然拒绝。
+            same_version = (
+                app_version.compare_versions(release.release.version, self.version) == 0
+            )
+            if not same_version and not app_version.is_newer(
+                release.release.version, self.version
+            ):
                 raise AppUpdateError(409, "当前已经是最新版本")
             try:
                 asset = release.asset(self.kind)
@@ -692,6 +722,7 @@ class AppUpdateService:
             self._install_error = None
             self._install_started_at = _utc_now()
 
+        staged: Path | None = None
         try:
             staged, backup = self._prepare_install(release, asset, download_path)
             command = self._helper_command(
@@ -702,11 +733,21 @@ class AppUpdateService:
             )
             self._write_backup_state(backup, self.version)
             self.spawn(command, cwd=self._helper_cwd(), env=self._helper_env())
-        except (AppUpdateError, OSError, ValueError, TypeError) as exc:
+        except Exception as exc:
+            # 包含未预期的异常(例如 helper 准备阶段的 AttributeError):
+            # 必须复位安装标志,否则界面会永远停在「正在安装」,重试还会 409。
+            if staged is not None:
+                # 源码/文件夹版是目录,单文件版是暂存 exe,两种都要清掉。
+                if staged.is_dir():
+                    _remove_tree(staged)
+                else:
+                    with contextlib.suppress(OSError):
+                        staged.unlink()
+            message = f"准备安装失败：{_describe_error(exc)}"
             with self._lock:
                 self._installing = False
-                self._install_error = f"准备安装失败：{exc}"
-            raise AppUpdateError(500, f"准备安装失败：{exc}") from None
+                self._install_error = message
+            raise AppUpdateError(500, message) from None
 
         self._request_shutdown()
         return self.status()
@@ -740,11 +781,12 @@ class AppUpdateService:
                 target=target,
             )
             self.spawn(command, cwd=self._helper_cwd(), env=self._helper_env())
-        except (AppUpdateError, OSError, ValueError, TypeError) as exc:
+        except Exception as exc:
+            message = f"准备回滚失败：{_describe_error(exc)}"
             with self._lock:
                 self._installing = False
-                self._install_error = f"准备回滚失败：{exc}"
-            raise AppUpdateError(500, f"准备回滚失败：{exc}") from None
+                self._install_error = message
+            raise AppUpdateError(500, message) from None
 
         self._request_shutdown()
         return self.status()
@@ -910,12 +952,17 @@ class AppUpdateService:
         helper_dir = self.helpers_root / f"helper-{uuid.uuid4().hex[:12]}"
         helper_dir.mkdir(parents=True, exist_ok=False)
         helper = helper_dir / exe_src.name
-        _copy_file(exe_src, helper)
-        internal_src = exe_src.parent / "_internal"
-        if internal_src.is_dir():
-            shutil.copytree(
-                internal_src, helper_dir / "_internal", copy_function=_link_or_copy
-            )
+        try:
+            _copy_file(exe_src, helper)
+            internal_src = exe_src.parent / "_internal"
+            if internal_src.is_dir():
+                shutil.copytree(
+                    internal_src, helper_dir / "_internal", copy_function=_link_or_copy
+                )
+        except BaseException:
+            # 复制失败就清掉半成品,否则留在 updates/helpers 下只会越积越多。
+            shutil.rmtree(helper_dir, ignore_errors=True)
+            raise
         return helper
 
     def _helper_command(

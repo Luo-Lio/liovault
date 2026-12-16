@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   createPairing, downloadDiagnostics, fetchAuthStatus, fetchDevices, fetchLogTail,
-  fetchPairing, fetchPanelInfo, fetchStats, fetchTaskLog, fetchTasks, formatBytes,
-  formatUptime, groupTasksForPanel, logoutSession, MIN_PASSWORD_LENGTH, parseAuthStatus,
-  parseDevices, parseLogTail, parsePairing, parsePairingCreated, parsePanelInfo,
-  revokeDevice, saveLanEnabled, setAccessPassword, summarizeLibrary,
+  fetchPairing, fetchPanelInfo, fetchSettings, fetchStats, fetchTaskLog, fetchTasks,
+  formatBytes, formatUptime, groupTasksForPanel, logoutSession, MIN_PASSWORD_LENGTH,
+  parseAuthStatus, parseDevices, parseLogTail, parsePairing, parsePairingCreated,
+  parsePanelInfo, revokeDevice, saveLanEnabled, saveProxySettings, setAccessPassword,
+  summarizeLibrary,
 } from '../../viewer/app/core/panel.js'
 
 const PANEL_INFO = {
@@ -165,6 +166,31 @@ test('局域网开关：POST 请求体只带 lanEnabled，响应非对象失败'
   await saveLanEnabled(false, { fetchImpl: async () => jsonRes({ lanEnabled: false }) })
   await assert.rejects(saveLanEnabled('yes', { fetchImpl }), /布尔值/u)
   await assert.rejects(saveLanEnabled(true, { fetchImpl: async () => jsonRes(null) }), /必须是对象/u)
+})
+
+test('代理设置：只提交 proxyMode 与 proxyUrl，模式非法或响应非对象失败', async () => {
+  const calls = []
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options })
+    return jsonRes({ proxyMode: 'manual', proxyUrl: 'http://127.0.0.1:7890' })
+  }
+  const saved = await saveProxySettings('manual', '127.0.0.1:7890', { fetchImpl })
+  assert.equal(saved.proxyUrl, 'http://127.0.0.1:7890')
+  assert.equal(calls[0].url, '/api/settings')
+  assert.equal(calls[0].options.method, 'POST')
+  assert.equal(calls[0].options.body, '{"proxyMode":"manual","proxyUrl":"127.0.0.1:7890"}')
+
+  await assert.rejects(saveProxySettings('socks', '', { fetchImpl }), /proxyMode/u)
+  await assert.rejects(
+    saveProxySettings('auto', '', { fetchImpl: async () => jsonRes(null) }),
+    /必须是对象/u,
+  )
+})
+
+test('读取设置：返回服务端文档，非对象失败', async () => {
+  const doc = await fetchSettings({ fetchImpl: async () => jsonRes({ proxyMode: 'auto' }) })
+  assert.equal(doc.proxyMode, 'auto')
+  await assert.rejects(fetchSettings({ fetchImpl: async () => jsonRes([]) }), /必须是对象/u)
 })
 
 test('诊断包：校验 zip 头与文件名，非 zip、空包与 HTTP 失败都拒绝', async () => {

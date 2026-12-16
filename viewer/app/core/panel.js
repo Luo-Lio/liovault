@@ -410,6 +410,39 @@ export async function saveLanEnabled(enabled, { fetchImpl = globalThis.fetch } =
 }
 
 /**
+ * 读取设置文档（含代理模式与地址）。
+ * @param {{fetchImpl?: typeof fetch}} [options] - 可注入的 fetch。
+ * @returns {Promise<object>} 服务端返回的设置文档。
+ */
+export async function fetchSettings({ fetchImpl = globalThis.fetch } = {}) {
+  const doc = await requestJson("/api/settings", { fetchImpl, label: "设置" })
+  if (!isObject(doc)) throw new Error("设置响应必须是对象")
+  return doc
+}
+
+/**
+ * 保存更新代理设置；请求体只带 `proxyMode` 与 `proxyUrl`。
+ * @param {string} proxyMode - `auto`、`manual` 或 `off`。
+ * @param {string} proxyUrl - 手动代理地址；自动与直连时可为空。
+ * @param {{fetchImpl?: typeof fetch}} [options] - 可注入的 fetch。
+ * @returns {Promise<object>} 服务端返回的设置文档。
+ * @throws {Error} 模式非法、接口失败或响应不是对象时。
+ */
+export async function saveProxySettings(proxyMode, proxyUrl, { fetchImpl = globalThis.fetch } = {}) {
+  if (proxyMode !== "auto" && proxyMode !== "manual" && proxyMode !== "off") {
+    throw new Error("proxyMode 必须是 auto、manual 或 off")
+  }
+  const doc = await requestWithBody("/api/settings", {
+    fetchImpl,
+    method: "POST",
+    body: JSON.stringify({ proxyMode, proxyUrl: String(proxyUrl || "") }),
+    label: "设置",
+  })
+  if (!isObject(doc)) throw new Error("设置响应必须是对象")
+  return doc
+}
+
+/**
  * 读取身份状态：本机/局域网、是否已认证、是否设置密码与设备数。
  * @param {{fetchImpl?: typeof fetch}} [options] - 可注入的 fetch。
  * @returns {Promise<object>} 已校验的身份状态。

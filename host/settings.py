@@ -14,6 +14,9 @@
   本机某个具体网卡地址;
 - ``downloadWorkers``:下载并发数,缺省 16(范围 1-32);
 - ``taskRetentionDays``:任务记录保留天数,缺省 7(范围 3-365);
+- ``proxyMode``:程序更新与插件更新的代理模式,``auto``(缺省,读系统代理)、
+  ``manual``(用 ``proxyUrl``)或 ``off``(直连);
+- ``proxyUrl``:手动代理地址,``http://host:port`` 或省略协议;
 - ``libraryRoot``:库根路径(空串 = 用默认)。**只读**:库位置只能通过
   ``/api/library/*`` 的迁移/接管流程修改,``POST /api/settings`` 会明确拒绝;
 - ``storageRoot``:存储根(资源库、清单、缓存、报告、插件与更新的父目录;
@@ -32,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.fsutil import atomic_write_json
+from core.netproxy import normalize_proxy
 from core.paths import APP_DIR_NAME
 
 #: 设置文件名。
@@ -56,6 +60,10 @@ DEFAULT_TASK_RETENTION_DAYS = 7
 MIN_TASK_RETENTION_DAYS = 3
 MAX_TASK_RETENTION_DAYS = 365
 
+#: 更新代理模式:auto 读系统代理,manual 用 proxyUrl,off 直连。
+PROXY_MODES = ("auto", "manual", "off")
+DEFAULT_PROXY_MODE = "auto"
+
 
 class SettingsError(RuntimeError):
     """设置文件存在但读不出合法内容(损坏/字段非法)。"""
@@ -75,6 +83,8 @@ class Settings:
             只能由存储迁移/接管流程写入。
         storage_root: 存储根字符串;空串 = 尚未选择。资源库、清单、缓存、
             报告、插件与更新都放在它下面,只能由首次启动向导或 CLI 写入。
+        proxy_mode: 更新代理模式(``auto``/``manual``/``off``)。
+        proxy_url: 手动代理地址;``manual`` 模式下必填。
     """
 
     port: int = DEFAULT_PORT
@@ -84,6 +94,8 @@ class Settings:
     library_root: str = ""
     task_retention_days: int = DEFAULT_TASK_RETENTION_DAYS
     storage_root: str = ""
+    proxy_mode: str = DEFAULT_PROXY_MODE
+    proxy_url: str = ""
 
     def to_dict(self) -> dict:
         """转成落盘 JSON 文档。
@@ -103,6 +115,8 @@ class Settings:
             "taskRetentionDays": self.task_retention_days,
             "libraryRoot": self.library_root,
             "storageRoot": self.storage_root,
+            "proxyMode": self.proxy_mode,
+            "proxyUrl": self.proxy_url,
         }
 
     @classmethod
@@ -165,6 +179,20 @@ class Settings:
             if not storage_path.is_absolute():
                 raise SettingsError(f"storageRoot={storage_root!r} 必须是绝对路径")
             storage_root = str(storage_path)
+        proxy_mode = data.get("proxyMode", base.proxy_mode)
+        if proxy_mode not in PROXY_MODES:
+            raise SettingsError(
+                f"proxyMode={proxy_mode!r} 必须是 auto、manual 或 off"
+            )
+        proxy_url = data.get("proxyUrl", base.proxy_url)
+        if not isinstance(proxy_url, str):
+            raise SettingsError(f"proxyUrl={proxy_url!r} 必须是字符串")
+        try:
+            proxy_url = normalize_proxy(proxy_url)
+        except ValueError as exc:
+            raise SettingsError(f"proxyUrl={proxy_url!r} 不合法：{exc}") from None
+        if proxy_mode == "manual" and not proxy_url:
+            raise SettingsError("proxyMode=manual 时必须填写 proxyUrl")
         return cls(
             port=port,
             lan_enabled=lan_enabled,
@@ -173,6 +201,8 @@ class Settings:
             library_root=library_root,
             task_retention_days=retention,
             storage_root=storage_root,
+            proxy_mode=proxy_mode,
+            proxy_url=proxy_url,
         )
 
 

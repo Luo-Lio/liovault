@@ -125,12 +125,12 @@ function libraryUrl(root, relative) {
  * 读服务端的分片清单;端点不可用(旧服务、纯静态托管)时读库内分片清单。
  * @param {string} root - 已规范化的库根。
  * @param {string} game - 游戏 id。
- * @param {string} generation - 代际 id。
- * @param {{fetchImpl?: typeof fetch}} [options] - 可注入的 fetch。
+ * @param {{fetchImpl?: typeof fetch, entryState?: boolean}} [options]
+ *   - 可注入的 fetch;``entryState`` 请求条目状态(来源身份与不完整条目)。
  * @returns {Promise<object|null>} 清单文档;两路都拿不到时为 null(交给调用方退回完整索引)。
  */
-async function loadManifest(root, game, { fetchImpl } = {}) {
-  const endpoint = '/api/games/' + encodeURIComponent(game) + '/view'
+async function loadManifest(root, game, { fetchImpl, entryState } = {}) {
+  const endpoint = '/api/games/' + encodeURIComponent(game) + '/view' + (entryState ? '?entryState=1' : '')
   try {
     const doc = await fetchJson(endpoint, { fetchImpl })
     if (doc && typeof doc === 'object' && !Array.isArray(doc)) return doc
@@ -181,14 +181,19 @@ function shardDecl(value, game) {
  * @param {string} libraryRoot - ``/config.json`` 里的库根(同源绝对路径)。
  * @param {string} game - 游戏 id。
  * @param {string} generation - 代际 id(来自库清单,必须是当前激活代)。
- * @param {{fetchImpl?: typeof fetch, kinds?: string[], skipKinds?: string[]}} [options]
+ * @param {{fetchImpl?: typeof fetch, kinds?: string[], skipKinds?: string[],
+ *   entryState?: boolean}} [options]
  *   - 可注入 fetch;``kinds`` 只取这几类,``skipKinds`` 先跳过这几类(例如首屏
- *   不取 ``voice``,等拿到剧本后再用 {@link loadViewVoiceEntries} 按前缀取)。
+ *   不取 ``voice``,等拿到剧本后再用 {@link loadViewVoiceEntries} 按前缀取);
+ *   ``entryState`` 请求来源身份与 ``complete`` 标记,服务端不支持时照常返回。
  * @returns {Promise<{game: string, generation: string, source: 'split'|'full',
- *   counts: {entries: number, kinds: Record<string, number>}, entries: object[]}>}
+ *   counts: {entries: number, kinds: Record<string, number>}, entries: object[],
+ *   sourceIdentity?: {asset_version: string, catalog_hash: string},
+ *   entryState?: boolean}>}
  *   ``source`` 为 ``full`` 时 ``entries`` 来自完整索引(字段比 ``split`` 全)。
+ *   ``entryState`` 为 true 表示每条 ``entries`` 都带 ``complete``。
  */
-export async function loadViewIndex(libraryRoot, game, generation, { fetchImpl, kinds, skipKinds } = {}) {
+export async function loadViewIndex(libraryRoot, game, generation, { fetchImpl, kinds, skipKinds, entryState } = {}) {
   const root = normalizeLibraryRoot(libraryRoot).replace(/\/$/u, '')
   text(game, 'game')
   text(generation, 'generation')
@@ -198,12 +203,37 @@ export async function loadViewIndex(libraryRoot, game, generation, { fetchImpl, 
   const wanted = Array.isArray(kinds) ? new Set(kinds.map((kind) => text(kind, 'kinds[]'))) : null
   const skipped = Array.isArray(skipKinds) ? new Set(skipKinds.map((kind) => text(kind, 'skipKinds[]'))) : null
 
-  const manifest = await loadManifest(root, game, { fetchImpl })
+  const manifest = await loadManifest(root, game, { fetchImpl, entryState })
   // 稳定 view/index.json 也承载旧式 TSKX 视觉索引；只有含 shards[] 的文档才是分片清单。
   const isSplit = Boolean(manifest)
     && (manifest.source === 'split' || manifest.source === undefined)
     && Array.isArray(manifest.shards)
     && manifest.game === game && manifest.generation === generation
+  // 来源身份与不完整条目只在服务端明确给出时采用;形状不对就当作没给,
+  // 调用方仍能退回完整索引,不让一份坏清单把首屏拖死。
+  let sourceIdentity = null
+  let incomplete = null
+  if (isSplit && manifest.sourceIdentity !== undefined) {
+    const identity = manifest.sourceIdentity
+    if (identity && typeof identity === 'object' && !Array.isArray(identity)) {
+      try {
+        sourceIdentity = {
+          asset_version: text(identity.asset_version, 'sourceIdentity.asset_version'),
+          catalog_hash: text(identity.catalog_hash, 'sourceIdentity.catalog_hash'),
+        }
+      } catch {
+        sourceIdentity = null
+      }
+    }
+  }
+  if (isSplit && sourceIdentity && manifest.incomplete !== undefined) {
+    try {
+      incomplete = new Set(list(manifest.incomplete, 'incomplete').map((key) => text(key, 'incomplete[]')))
+    } catch {
+      incomplete = null
+      sourceIdentity = null
+    }
+  }
   if (isSplit) {
     const declared = list(manifest.shards ?? [], 'shards')
       .map((item) => shardDecl(item, game))
@@ -227,7 +257,14 @@ export async function loadViewIndex(libraryRoot, game, generation, { fetchImpl, 
     // 这一代有分片却一片都没取(kinds 过滤掉了):返回空的 split 结果,**不**退回
     // 完整索引 —— 那是 101 MB,为了"什么都没取到"付这个代价不合理。
     const declaredTotal = Number.isSafeInteger(manifest.counts?.entries) ? manifest.counts.entries : 0
-    return { game, generation, source: 'split', counts: { entries: declaredTotal, kinds: counts }, entries }
+    if (incomplete !== null) {
+      // 服务端只列不完整的键;不在表里的条目就是完整资源组。
+      for (const row of entries) row.complete = !incomplete.has(row.key)
+    }
+    const result = { game, generation, source: 'split', counts: { entries: declaredTotal, kinds: counts }, entries }
+    if (sourceIdentity !== null) result.sourceIdentity = sourceIdentity
+    if (incomplete !== null) result.entryState = true
+    return result
   }
 
   // 没有分片(早期采集的旧代际):退回完整索引,保证旧库还能看。

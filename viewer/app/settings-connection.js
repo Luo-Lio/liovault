@@ -1,6 +1,7 @@
 import {
-  createPairing, fetchAuthStatus, fetchDevices, fetchPairing, fetchPanelInfo,
-  logoutSession, MIN_PASSWORD_LENGTH, revokeDevice, saveLanEnabled, setAccessPassword,
+  createPairing, fetchAuthStatus, fetchDevices, fetchPairing, fetchPanelInfo, fetchSettings,
+  logoutSession, MIN_PASSWORD_LENGTH, revokeDevice, saveLanEnabled, saveProxySettings,
+  setAccessPassword,
 } from "./core/panel.js"
 
 const TIME_FORMAT = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" })
@@ -152,6 +153,10 @@ export function createConnectionSettings(options = {}) {
     sessionHint: byId("settingsSessionHint"),
     logoutBtn: byId("settingsLogoutBtn"),
     logoutStatus: byId("settingsLogoutStatus"),
+    proxyMode: byId("settingsProxyMode"),
+    proxyUrl: byId("settingsProxyUrl"),
+    proxySave: byId("settingsProxySave"),
+    proxyStatus: byId("settingsProxyStatus"),
   }
 
   if (!el.lanSwitch || !el.passwordForm) return { refresh: async () => {} }
@@ -167,7 +172,10 @@ export function createConnectionSettings(options = {}) {
   let authSeq = 0
   let deviceSeq = 0
   let authError = ""
-  const busy = { lan: false, password: false, pairing: false, devices: false, logout: false }
+  let savedProxyUrl = ""
+  const busy = {
+    lan: false, password: false, pairing: false, devices: false, logout: false, proxy: false,
+  }
 
   /**
    * 配对提示：优先给出手机能直接打开的 /login 地址。
@@ -679,11 +687,90 @@ export function createConnectionSettings(options = {}) {
   }
 
   /**
+   * 按代理模式启用或禁用地址输入框。
+   * @returns {void}
+   */
+  function syncProxyControls() {
+    if (!el.proxyMode || !el.proxyUrl) return
+    const manual = el.proxyMode.value === "manual"
+    el.proxyUrl.disabled = !manual
+  }
+
+  /**
+   * 渲染代理设置；字段缺失或类型不对时保持原样。
+   * @param {object} doc - `/api/settings` 返回的设置文档。
+   * @returns {void}
+   */
+  function renderProxy(doc) {
+    if (doc && typeof doc.proxyUrl === "string") savedProxyUrl = doc.proxyUrl
+    if (el.proxyMode && doc && ["auto", "manual", "off"].includes(doc.proxyMode)) {
+      el.proxyMode.value = doc.proxyMode
+    }
+    if (el.proxyUrl && doc && typeof doc.proxyUrl === "string") {
+      el.proxyUrl.value = doc.proxyUrl
+    }
+    syncProxyControls()
+  }
+
+  /**
+   * 读取代理设置；失败只写状态，不影响连接面板其它内容。
+   * @returns {Promise<void>} 完成后重画。
+   */
+  async function loadProxy() {
+    if (!el.proxyMode || !el.proxySave) return
+    try {
+      renderProxy(await fetchSettings())
+    } catch (error) {
+      setNote(el.proxyStatus, readableError(error, "代理设置读取失败"), "error")
+    }
+  }
+
+  if (el.proxyMode) {
+    el.proxyMode.addEventListener("change", () => {
+      syncProxyControls()
+      if (el.proxyMode.value === "manual" && el.proxyUrl) el.proxyUrl.focus()
+    })
+  }
+
+  if (el.proxySave) {
+    el.proxySave.addEventListener("click", async () => {
+      if (busy.proxy || !el.proxyMode) return
+      const mode = el.proxyMode.value
+      // 非手动模式沿用上次保存的地址，避免把输入框里没保存的草稿写进去。
+      const url = mode === "manual"
+        ? (el.proxyUrl ? el.proxyUrl.value.trim() : "")
+        : savedProxyUrl
+      if (mode === "manual" && !url) {
+        setNote(el.proxyStatus, "手动代理需要填写地址，例如 127.0.0.1:7890", "error")
+        if (el.proxyUrl) el.proxyUrl.focus()
+        return
+      }
+      busy.proxy = true
+      el.proxySave.disabled = true
+      setNote(el.proxyStatus, "正在保存…", "")
+      try {
+        renderProxy(await saveProxySettings(mode, url))
+        setNote(el.proxyStatus, mode === "off"
+          ? "已保存：更新与插件下载不使用代理。"
+          : "已保存：更新与插件下载立即使用新的代理设置。", "ok")
+      } catch (error) {
+        setNote(el.proxyStatus, readableError(error, "代理设置保存失败"), "error")
+      } finally {
+        busy.proxy = false
+        el.proxySave.disabled = false
+      }
+    })
+  }
+
+  // 读取失败时也按当前模式决定地址框是否可用。
+  syncProxyControls()
+
+  /**
    * 打开设置或切到「连接」时刷新一次；失败时保留旧数据。
-   * @returns {Promise<void>} 两项读取都结束后完成。
+   * @returns {Promise<void>} 三块读取都结束后完成。
    */
   async function refresh() {
-    await Promise.all([loadInfo(), loadAuth()])
+    await Promise.all([loadInfo(), loadAuth(), loadProxy()])
   }
 
   return { refresh }

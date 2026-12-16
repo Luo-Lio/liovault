@@ -27,6 +27,7 @@ from collector.wizard import discover_game_ids, make_runner, make_verify_fn
 from core.identity import PLUGIN_INDEX_URL, PLUGIN_KEY_ID, plugin_public_key_bytes
 from core.library.library_json import LibraryMarkError, read_library
 from core.library.schema import IncompatibleLibrary
+from core.netproxy import ProxyOpener, system_proxy
 from core.paths import default_index_path, writable_root
 from core.plugins import PluginManager
 from core.version import APP_VERSION
@@ -126,12 +127,16 @@ class Launcher:
             plugin_key_id=PLUGIN_KEY_ID,
             app_version=APP_VERSION,
         )
-        self._plugin_repository = PluginRepository(PLUGIN_INDEX_URL)
         self._vendor_root = Path(vendor_root) if vendor_root is not None else None
         self._cache_dir = cache_dir
         self._index_path = index_path
         self._cdn = cdn
         self._opener = opener
+        # 程序更新与插件更新共用代理设置;其它外部请求保持原样。
+        self._update_opener = opener if opener is not None else ProxyOpener(self._update_proxy)
+        self._plugin_repository = PluginRepository(
+            PLUGIN_INDEX_URL, opener=self._update_opener
+        )
         self._auth = (
             auth if auth is not None else AuthStore(settings_path().with_name(AUTH_NAME))
         )
@@ -579,7 +584,7 @@ class Launcher:
         host.task_history = history
         host.app_update = AppUpdateService(
             data_root=writable_root(),
-            opener=self._opener,
+            opener=self._update_opener,
             shutdown=self._request_shutdown,
         )
         host.translation_source = TranslationSourceService(
@@ -618,6 +623,25 @@ class Launcher:
         host.activate_fn = self._activate_fn
         host.request_shutdown_fn = self._request_shutdown_fn
         host.diagnostics_fn = self._diagnostics_fn
+
+    def _update_proxy(self) -> str:
+        """返回当前生效的更新代理地址。
+
+        ``auto`` 每次请求时重读系统代理(开着 VPN 时无需重启),``manual``
+        用设置里填写的地址,``off`` 强制直连。
+
+        Returns:
+            str: 代理地址;空串表示直连。
+
+        复杂度:
+            时间 O(读取系统设置),空间 O(地址长度)。
+        """
+        settings = self._settings["current"]
+        if settings.proxy_mode == "manual":
+            return settings.proxy_url
+        if settings.proxy_mode == "off":
+            return ""
+        return system_proxy()
 
     def _request_shutdown(self) -> None:
         """程序更新安装前调用 CLI 注入的退出回调(未注入时无操作)。"""
@@ -828,7 +852,8 @@ def launch(
         index_path: 下载索引,``None`` 时按任务的游戏取
             :func:`collector.paths.default_index_path`。
         cdn: 可选 CDN 根地址(``None`` 由游戏模块解析)。
-        opener: 可注入的 urllib opener(测试离线用;``None`` 直连)。
+        opener: 可注入的 urllib opener(测试离线用)。``None`` 时程序与插件更新按
+            代理设置选出口,其它外部请求保持直连。
         open_browser: 启动后是否打开主页。
         readonly_port: 端口三态(见上;默认 ``None`` = 用设置)。
         dev_plugin_dirs: 未打包的开发插件仓目录，可重复；仅开发用。
