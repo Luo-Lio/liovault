@@ -9,8 +9,11 @@
 import gzip
 import hashlib
 import json
+import os
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+import pytest
 
 from core.library import manifest
 from host.server import LibraryHost, _RequestHandler
@@ -543,27 +546,94 @@ def test_viewer_scripts_gzipped_when_accepted(host, tmp_library_with_g0001):
     assert gzip.decompress(squeezed.body) == plain.body
 
 
-def test_viewer_file_revalidates_with_last_modified(host, tmp_library_with_g0001):
-    """``no-cache`` 的观看层文件带 Last-Modified,日期未变时回 304 且不带正文。"""
-    first = get(host, "/app/home.js")
+@pytest.mark.parametrize(
+    ("path", "content_type"),
+    [
+        ("/app/home.js", "text/javascript"),
+        ("/app/app.css", "text/css"),
+        ("/", "text/html"),
+    ],
+)
+def test_viewer_text_assets_revalidate_by_content_etag(host, tmp_library_with_g0001, path, content_type):
+    """HTML/JS/CSS 用内容 ETag 验证:不再下发 Last-Modified,命中才回 304。"""
+    first = get(host, path)
+    assert first.status == 200
+    assert first.headers["Content-Type"].startswith(content_type)
+    assert first.headers["Cache-Control"] == "no-cache"
+    assert "Last-Modified" not in first.headers
+    etag = first.headers["ETag"]
+    assert etag.startswith('"') and etag.endswith('"')
+
+    again = raw(host, "GET", path, headers={"If-None-Match": etag})
+    assert again.status == 304
+    assert again.body == b""
+    assert again.headers["Cache-Control"] == "no-cache"
+    assert again.headers["ETag"] == etag
+
+    # 旧缓存只带时间验证器时不能再被采信:内容可能已经变了。
+    stale = raw(
+        host, "GET", path,
+        headers={"If-Modified-Since": "Wed, 21 Oct 2037 07:28:00 GMT"},
+    )
+    assert stale.status == 200
+    assert stale.body == first.body
+
+
+def test_viewer_media_still_revalidates_with_last_modified(host, tmp_library_with_g0001):
+    """图片等媒体继续按 mtime 缓存:带 Last-Modified,日期未变时回 304。"""
+    first = get(host, "/app/assets/brand/liovault-256.png")
+    assert first.status == 200
     last_modified = first.headers["Last-Modified"]
     assert last_modified
+    assert "ETag" not in first.headers
     again = raw(
-        host, "GET", "/app/home.js",
+        host, "GET", "/app/assets/brand/liovault-256.png",
         headers={"If-Modified-Since": last_modified},
     )
     assert again.status == 304
     assert again.body == b""
-    assert again.headers["Cache-Control"] == "no-cache"
-    assert again.headers["Last-Modified"] == last_modified
 
 
-def test_if_modified_since_does_not_replace_range(host, tmp_library_with_g0001):
+def test_viewer_text_asset_ignores_old_mtime_after_upgrade(tmp_path):
+    """升级后内容变了但 mtime 未变:旧 ETag 与旧时间验证器都不得命中。"""
+    viewer = tmp_path / "viewer"
+    (viewer / "app").mkdir(parents=True)
+    library = tmp_path / "library"
+    library.mkdir()
+    games = tmp_path / "games"
+    games.mkdir()
+    asset = viewer / "app" / "home.js"
+    asset.write_bytes(b"export const build = 1\n")
+    server = LibraryHost(library, viewer, games_root=games)
+    server.start()
+    try:
+        first = get(server, "/app/home.js")
+        etag = first.headers["ETag"]
+        cached_mtime = asset.stat().st_mtime
+
+        # 模拟升级:内容换成新版,但安装保留了旧的修改时间。
+        asset.write_bytes(b"export const build = 2\n")
+        os.utime(asset, (cached_mtime, cached_mtime))
+
+        by_etag = raw(server, "GET", "/app/home.js", headers={"If-None-Match": etag})
+        assert by_etag.status == 200
+        assert by_etag.body == b"export const build = 2\n"
+        by_date = raw(
+            server, "GET", "/app/home.js",
+            headers={"If-Modified-Since": "Wed, 21 Oct 2037 07:28:00 GMT"},
+        )
+        assert by_date.status == 200
+        assert by_date.body == b"export const build = 2\n"
+    finally:
+        server.stop()
+
+
+def test_if_none_match_does_not_replace_range(host, tmp_library_with_g0001):
     """带 Range 的请求仍走 206 切片,不能被条件请求改成 304。"""
     first = get(host, "/app/home.js")
     response = raw(
         host, "GET", "/app/home.js",
-        headers={"If-Modified-Since": first.headers["Last-Modified"], "Range": "bytes=0-9"},
+        headers={"If-None-Match": first.headers["ETag"], "Range": "bytes=0-9"},
     )
     assert response.status == 206
     assert len(response.body) == 10

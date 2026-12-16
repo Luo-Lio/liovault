@@ -97,4 +97,4 @@ host 只提供以下库路径：
 - `/lib/<game>/<asset-path>`：当前游戏树的原始素材稳定地址。
 - `/lib/generations/<game>/<generation>/...`：旧式物理路径兼容入口，不由观看层构造。
 
-稳定路径由当前清单解析到游戏活树。旧库的代际路径与旧版派生路径仍可读取。所有目标必须位于库根内，点文件、目录请求和路径穿越均拒绝。音频和视频支持单段 HTTP Range；JSON、观看层 HTML/CSS/JS 与 SVG 按客户端能力 gzip。`no-cache` 的观看层文件与内容寻址资产带 `Last-Modified`，浏览器再次访问时未变化回 304；`no-store` 的库数据不返回验证器。
+稳定路径由当前清单解析到游戏活树。旧库的代际路径与旧版派生路径仍可读取。所有目标必须位于库根内，点文件、目录请求和路径穿越均拒绝。音频和视频支持单段 HTTP Range；JSON、观看层 HTML/CSS/JS 与 SVG 按客户端能力 gzip。观看层的 HTML、JS 与 CSS 带按内容生成的 `ETag`，并忽略 `If-Modified-Since`：升级后即使安装保留了旧的修改时间，只要内容变了就不会回 304；内容未变时浏览器用 `If-None-Match` 仍可拿到 304。图片、音频、视频等观看层媒体与内容寻址资产继续带 `Last-Modified`，按时间回 304；`no-store` 的库数据不返回验证器。

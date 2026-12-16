@@ -158,6 +158,23 @@ def test_validate_payload_applies_defaults_and_boundaries():
         validate_payload([], {"tskx"})
 
 
+def test_validate_payload_repair_accepts_only_game_and_action():
+    assert validate_payload({"game": "tskx", "action": "repair"}, {"tskx"}) == {
+        "action": "repair",
+        "game": "tskx",
+    }
+    for field, value in (
+        ("story_keys", ["story-1"]),
+        ("groups", ["group-1"]),
+        ("kinds", ["story"]),
+        ("overlay", True),
+    ):
+        with pytest.raises(ValueError, match="action=repair 不接受"):
+            validate_payload(
+                {"game": "tskx", "action": "repair", field: value}, {"tskx"}
+            )
+
+
 def test_validate_payload_accepts_assets_prefixes_in_order():
     """``prefixes`` 是字符串数组,每项以 ``Assets/`` 开头;顺序与重复原样保留。"""
     got = validate_payload(

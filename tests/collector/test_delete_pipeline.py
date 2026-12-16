@@ -303,6 +303,27 @@ def test_delete_characters_publishes_filtered_generation(tmp_path):
     assert not (tmp_path / GAME / ".next").exists()
 
 
+def test_delete_prefers_module_specific_rebuild(tmp_path):
+    """插件提供删除专用重建时优先使用，不再走整代 build_derived。"""
+    _make_library(tmp_path)
+    module = _make_module()
+    calls = module.calls
+    calls["rebuild_delete"] = []
+
+    def rebuild_for_delete(index, generation_root):
+        calls["rebuild_delete"].append((index, generation_root))
+        document = _derived_document(index, [{"id": "alice"}, {"id": "bob"}])
+        return {"catalog.json": _json_bytes(document)}
+
+    module.build_derived_for_delete = rebuild_for_delete
+
+    generation = _delete(tmp_path, module, characters=["alice"])
+
+    assert generation == "g0002"
+    assert len(calls["rebuild_delete"]) == 1
+    assert calls["build"] == []
+
+
 def test_delete_accepts_plugin_without_derived_identity(tmp_path):
     """未声明 require_derived_identity 的插件（如 TSKX）派生文档不必带身份字段。"""
     _make_library(tmp_path)

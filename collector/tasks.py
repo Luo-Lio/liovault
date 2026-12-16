@@ -57,6 +57,25 @@ DEFAULT_RETENTION_SECONDS = 7 * 24 * 3600.0
 DEFAULT_KEEP_PER_GAME = 0
 
 
+def _canonical_payload(value: Any) -> Any:
+    """递归归一化 payload:对象按键排序,列表按元素内容排序。
+
+    列表里的元素不一定是字符串:基础资料更新会带 ``alternatives`` 这类
+    字典列表,直接 ``sorted`` 会因字典不可比较而抛错。这里先归一化每个
+    元素,再按稳定 JSON 文本排序,既保留「同范围不同顺序同指纹」,也接受
+    任意可序列化的嵌套值。
+    """
+    if isinstance(value, dict):
+        return {key: _canonical_payload(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        items = [_canonical_payload(item) for item in value]
+        return sorted(
+            items,
+            key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True, default=str),
+        )
+    return value
+
+
 def _payload_fingerprint(payload: dict) -> str:
     """把一次请求归一化成去重指纹(列表排序,键排序,稳定 JSON)。
 
@@ -69,10 +88,7 @@ def _payload_fingerprint(payload: dict) -> str:
     复杂度:
         时间/空间 O(payload 大小)。
     """
-    canonical = {}
-    for key in sorted(payload):
-        value = payload[key]
-        canonical[key] = sorted(value) if isinstance(value, list) else value
+    canonical = _canonical_payload(payload)
     raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

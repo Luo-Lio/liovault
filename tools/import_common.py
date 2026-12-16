@@ -469,7 +469,10 @@ def reidentify_derived(
     document["game"] = game
     document["generation"] = generation
     document["source"] = source.to_dict()
-    if "source_mode" in document and document.get("source_mode") not in SOURCE_MODES:
+    source_mode = document.get("source_mode")
+    if "source_mode" in document and (
+        not isinstance(source_mode, str) or source_mode not in SOURCE_MODES
+    ):
         document["source_mode"] = "official_cdn"
     if "source_asset_version" in document:
         document["source_asset_version"] = source.asset_version

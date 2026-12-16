@@ -303,7 +303,11 @@ def delete_selected(
             build_derived = optional_capability(module, "build_derived")
             if not callable(build_derived):
                 raise ValueError(f"游戏 {game!r} 不支持删除后的派生目录重建")
-            if _supports_keyword(build_derived, "partial"):
+            # 删除只减少条目，插件能复用上一代派生文档时不必整代重编译。
+            rebuild_for_delete = optional_capability(module, "build_derived_for_delete")
+            if callable(rebuild_for_delete):
+                built = rebuild_for_delete(new_index, game_root)
+            elif _supports_keyword(build_derived, "partial"):
                 built = build_derived(new_index, game_root, partial=False)
             else:
                 built = build_derived(new_index, game_root)

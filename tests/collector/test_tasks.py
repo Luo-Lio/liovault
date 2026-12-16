@@ -205,6 +205,35 @@ def test_duplicate_active_scope_is_rejected():
     ))
 
 
+def test_scope_with_nested_dict_lists_starts_and_dedupes():
+    """基础资料的 alternatives 是字典列表:不能因排序比较字典而启动失败。"""
+    release = threading.Event()
+
+    def runner(payload, on_progress, should_cancel):
+        release.wait(5)
+        return "g0001"
+
+    mgr = TaskManager(runner)
+    first = mgr.start({
+        "game": "dotabyss",
+        "alternatives": [
+            {"sections": ["story-script", "story-s"]},
+            {"prefixes": ["Assets/A/", "Assets/B/"]},
+        ],
+    })
+    with pytest.raises(DuplicateTaskError) as caught:
+        mgr.start({
+            "game": "dotabyss",
+            "alternatives": [
+                {"prefixes": ["Assets/B/", "Assets/A/"]},
+                {"sections": ["story-s", "story-script"]},
+            ],
+        })
+    assert caught.value.existing_id == first
+    release.set()
+    wait_until(lambda: mgr.get(first).state is TaskState.DONE)
+
+
 def test_same_game_tasks_queue_in_start_order():
     """同游戏第二个任务停在 pending,前一个结束后才开跑。"""
     release = threading.Event()

@@ -25,6 +25,8 @@ from host.server._common import (
     SECRET_HEADERS,
     _compress_if_accepted,
     _config_doc,
+    _content_etag,
+    _etag_matches,
     _gzip_lookup,
     _gzip_wanted,
     _json_bytes,
@@ -32,6 +34,9 @@ from host.server._common import (
     _parse_range,
 )
 from host.stats import build_stats
+
+#: 用内容 ETag 验证的观看层文本资源：升级后修改时间可能不变。
+_CONTENT_VALIDATED_TYPES = frozenset({"text/html", "text/javascript", "text/css"})
 
 
 class _StaticRoutesMixin:
@@ -63,9 +68,27 @@ class _StaticRoutesMixin:
             return
         stat = file_path.stat()
         size = stat.st_size
-        # 可复用资源带 Last-Modified:``no-cache`` 的观看层文件每次都校验,命中就
-        # 回 304,不必重新传 JPEG/JS。``no-store`` 的库数据不加验证器,避免误导。
-        if "no-store" not in headers.get("Cache-Control", ""):
+        # 观看层 HTML/JS/CSS 的内容随程序升级变化,但安装或解压可能保留旧的
+        # 修改时间。按 mtime 做 If-Modified-Since 比对会把新文件误判成未变化,
+        # 浏览器一直用旧界面。文本资源改用内容 ETag 并忽略时间验证器;图片、
+        # 音频、视频仍按 mtime 缓存,不牺牲媒体播放性能。
+        mime = route.mime.split(";")[0].strip().lower()
+        text_asset = (
+            route.kind == "viewer" and mime in _CONTENT_VALIDATED_TYPES
+        )
+        body_bytes: bytes | None = None
+        if text_asset:
+            body_bytes = file_path.read_bytes()
+            etag = _content_etag(body_bytes)
+            headers["ETag"] = etag
+            if self.headers.get("Range") is None and _etag_matches(
+                self.headers.get("If-None-Match"), etag
+            ):
+                self._send_not_modified(headers)
+                return
+        elif "no-store" not in headers.get("Cache-Control", ""):
+            # 可复用资源带 Last-Modified:``no-cache`` 的观看层媒体每次都校验,
+            # 命中就回 304,不必重新传图片。``no-store`` 的库数据不加验证器。
             headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
             if self.headers.get("Range") is None and _not_modified(
                 self.headers.get("If-Modified-Since"), stat.st_mtime
@@ -78,9 +101,12 @@ class _StaticRoutesMixin:
             self._fail(416, "请求的范围越界", extra_headers=headers)
             return
         if verdict == RANGE_SLICE:
-            with open(file_path, "rb") as handle:
-                handle.seek(start)
-                body = handle.read(stop - start)
+            if body_bytes is not None:
+                body = body_bytes[start:stop]
+            else:
+                with open(file_path, "rb") as handle:
+                    handle.seek(start)
+                    body = handle.read(stop - start)
             headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
             self._send(
                 206,
@@ -94,15 +120,24 @@ class _StaticRoutesMixin:
         # 大件命中压缩缓存时直接发缓存:慢盘上省掉一次上百 MB 的整档读取。
         cache_key = (str(file_path), stat.st_mtime_ns, size)
         cached = None
-        if size >= GZIP_CACHE_MIN_BYTES and _gzip_wanted(route.mime, self.headers.get("Accept-Encoding")):
+        if (
+            body_bytes is None
+            and size >= GZIP_CACHE_MIN_BYTES
+            and _gzip_wanted(route.mime, self.headers.get("Accept-Encoding"))
+        ):
             cached = _gzip_lookup(cache_key)
         if cached is not None:
             body, extra = cached, {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
         else:
-            body = file_path.read_bytes()
+            body = body_bytes if body_bytes is not None else file_path.read_bytes()
             # 整档才考虑 gzip;206 的正文是表示的切片,压了 Content-Range 就对不上了。
+            # 文本资源已按内容验证,不能再用 mtime+大小当压缩缓存键:同一时间戳
+            # 下的新内容会命中旧压缩结果,因此直接重压。
             body, extra = _compress_if_accepted(
-                body, route.mime, self.headers.get("Accept-Encoding"), cache_key=cache_key
+                body,
+                route.mime,
+                self.headers.get("Accept-Encoding"),
+                cache_key=None if body_bytes is not None else cache_key,
             )
         headers.update(extra)
         self._send(

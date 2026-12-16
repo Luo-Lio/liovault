@@ -191,6 +191,26 @@ def test_accept_republished_rejects_unstable_content(tmp_path):
             accept_republished=True, sleep=lambda s: None,
         )
 
+def test_accept_republished_confirms_after_retry_budget_spent(tmp_path):
+    # 前两次是网络错误,第三次才拿到不符内容:双次核对仍要补一次请求,
+    # 不能因为重试预算用尽就直接失败。
+    body = _fake_unityfs(b"republished")
+    calls = []
+    class FlakyThenServes:
+        def open(self, req, timeout=None):
+            calls.append(1)
+            if len(calls) <= 2:
+                raise urllib.error.URLError("temporary")
+            return _Resp(body)
+    got = fetch_bundle(
+        "https://example.invalid/", "dddddddd.bundle", tmp_path,
+        opener=FlakyThenServes(), expected_sha256="0" * 64,
+        accept_republished=True, sleep=lambda s: None,
+    )
+    assert got == body
+    assert len(calls) == 4
+
+
 def test_expected_sha256_match_uses_cache_without_network(tmp_path):
     good = _fake_unityfs(b"right")
     (tmp_path / "deadbeef.bundle").write_bytes(good)

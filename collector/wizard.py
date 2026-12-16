@@ -73,7 +73,8 @@ PAYLOAD_DEFAULTS: dict[str, Any] = {
 #: 首次安装,先刷新官方下载清单再完整采集。
 #: ``update_mode`` 只在 ``action=update`` 时有意义:``full`` = 全范围,
 #: ``light`` = 基础资料(角色头像、名字与剧情列表);完整立绘、语音等由用户
-#: 按需下载。``import`` = 从本地全量资源包按需导入(游戏清单见 :mod:`core.library.import_profile`)。
+#: 按需下载。``import`` = 从本地全量资源包按需导入(游戏清单见 :mod:`core.library.import_profile`);
+#: ``repair`` = 把活树派生文档身份修复为当前激活代际。
 PAYLOAD_KEYS = frozenset(
     {
         "game", "action", "update_mode", "selection", "story_keys",
@@ -84,8 +85,8 @@ PAYLOAD_KEYS = frozenset(
 )
 
 #: 允许的任务动作。``update`` = 游戏更新;``install`` = 首次安装;
-#: ``import`` = 从本地资源包选择性导入并发布新代际。
-ACTIONS = ("", "refresh_index", "update", "install", "import", "delete")
+#: ``import`` = 从本地资源包选择性导入并发布新代际;``repair`` = 修复派生文档身份。
+ACTIONS = ("", "refresh_index", "update", "install", "import", "delete", "repair")
 
 #: 资源包导入允许的分类按游戏在 :mod:`core.library.import_profile` 中定义。
 #: 允许的更新模式。
@@ -220,6 +221,15 @@ def validate_payload(
         raise ValueError("game 必须是非空字符串")
     if game not in allowed_games:
         raise ValueError(f"未注册游戏: {game}")
+    action = payload.get("action", "")
+    if action not in ACTIONS:
+        raise ValueError(f"action 必须是 {'/'.join(repr(item) for item in ACTIONS if item) or '空'}")
+    if action == "repair":
+        extra = sorted(set(payload) - {"game", "action"})
+        if extra:
+            raise ValueError(f"action=repair 不接受这些字段: {extra}")
+        return {"action": "repair", "game": game}
+
     groups = _require_str_list(payload.get("groups", []), "groups")
     sections = _require_str_list(payload.get("sections", []), "sections")
     kinds = _require_str_list(payload.get("kinds", []), "kinds")
@@ -247,9 +257,6 @@ def validate_payload(
     allow_version_change = payload.get("allow_version_change", False)
     if not isinstance(allow_version_change, bool):
         raise ValueError("allow_version_change 必须是布尔值")
-    action = payload.get("action", "")
-    if action not in ACTIONS:
-        raise ValueError(f"action 必须是 {'/'.join(repr(item) for item in ACTIONS if item) or '空'}")
     update_mode = payload.get("update_mode", "")
     if update_mode not in ("", *UPDATE_MODES):
         raise ValueError(f"update_mode 必须是 {'/'.join(UPDATE_MODES)}")
@@ -621,12 +628,21 @@ def make_runner(
             与 :func:`collector.pipeline.collect` 相同。
         """
         game = str(payload["game"])
+        action = payload.get("action")
+        if action == "repair":
+            from collector.pipeline.repair import repair_derived_identity
+
+            return repair_derived_identity(
+                library_root,
+                game,
+                on_progress=on_progress,
+                should_cancel=should_cancel,
+            )
         # 并发数按任务现取:服务侧改了设置后,下一次下载立即生效。
         workers = download_workers() if callable(download_workers) else download_workers
         # 路径按任务里的游戏解析:同一个 runner 可以服务多个游戏,默认清单落在
         # data/index/<game>,默认缓存落在 data/cache/<game>。
         task_index = (Path(index_path) if index_path is not None else default_index_path(game)).resolve()
-        action = payload.get("action")
         overlay = bool(payload.get("overlay", False))
         entry = _load_game_modules(Path(games_root), plugins).get(game)
         if action == "delete":

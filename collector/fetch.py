@@ -241,8 +241,29 @@ def fetch_bundle(cdn: str, bundle: str, cache_dir, opener=None, sleep=time.sleep
                     if attempt < attempts:
                         sleep(_backoff_seconds(attempt))
                         continue
-                    raise RuntimeError(f"bundle {url} SHA-256 不符:期望 {expected_sha256},实际 {actual}")
-                if actual != first_mismatch:
+                    # 最后一次尝试才拿到不符内容(前面的尝试耗在网络错误上):
+                    # 双次核对不能被重试预算挤掉,这里补一次确认请求。
+                    try:
+                        with opener.open(
+                            urllib.request.Request(url), timeout=DEFAULT_TIMEOUT
+                        ) as resp:
+                            confirmed = resp.read()
+                    except (urllib.error.URLError, OSError, TimeoutError,
+                            http.client.IncompleteRead) as exc:
+                        raise RuntimeError(
+                            f"bundle {url} SHA-256 不符:期望 {expected_sha256},实际 {actual}"
+                            f"(确认请求失败:{type(exc).__name__})"
+                        ) from exc
+                    ok, why = check_bundle(confirmed)
+                    if not ok:
+                        raise RuntimeError(f"bundle {url} 校验失败:{why}")
+                    confirmed_hash = hashlib.sha256(confirmed).hexdigest()
+                    if confirmed_hash != actual:
+                        raise RuntimeError(
+                            f"bundle {url} SHA-256 不稳定:两次为 {actual} / {confirmed_hash}"
+                        )
+                    raw = confirmed
+                elif actual != first_mismatch:
                     raise RuntimeError(
                         f"bundle {url} SHA-256 不稳定:两次为 {first_mismatch} / {actual}"
                     )

@@ -93,6 +93,7 @@ OPTIONAL_CALLABLES = frozenset({
     "export_bundle",
     "build_collect_module",
     "build_derived",
+    "build_derived_for_delete",
     "fetch_snapshot",
     "asset_version",
     "parse_catalogs",

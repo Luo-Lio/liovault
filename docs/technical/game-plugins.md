@@ -57,7 +57,7 @@ seed/
 
 `catalog/` 下的文件不写入游戏树，安装时解压到 `data/cache/<game>/catalog/`，文件名保持下载清单里的 `catalog_file` / `supplement_catalog_file`。已有同名文件且内容一致时跳过，内容不一致时覆盖。DOTABYSS 的取包与导出必须持有与清单同源的 catalog；只带下载清单、不带 catalog 时，空库用户首次按需下载会报 catalog 缺失。`seed.json` 的 `catalogs` 数组记录每份文件的快照路径、目标文件名、字节数、SHA-256 与编码。
 
-快照数据体积大，不提交插件源码仓，由各游戏插件仓的 `tools/build_seed.py` 从维护者本机完整库生成，构建签名包时随包打入。描述格式与校验规则见 `core/library/seed.py`，生成工具见 `tools/seed_pack.py`。
+快照数据体积大，不提交插件源码仓，由各游戏插件仓的 `tools/build_seed.py` 从维护者本机完整库生成，构建签名包时随包打入。描述格式与校验规则见 `core/library/seed.py`，生成工具见 `tools/seed_pack.py`。发布前必须从当前活动库重新生成快照：快照目录通常被插件仓忽略，源码提交与远端历史不能证明包内快照是新的；构建工具的 `--require-seed` 只检查 `seed/seed.json` 是否存在，不校验代际是否过期。构建后对照 `seed.json` 与活动库 `manifest.json` 的代际、下载清单的资源版本，以及目录里的角色与剧情数量；带新角色的版本还要确认该角色有剧情行与可下载语音组。
 
 快照发布后，按角色或单段剧情的下载属于局部采集。流水线会给声明了 `partial` 参数的 `build_derived(index, root, *, partial=True)` 传局部标记；插件应在上一代派生目录上合并，保留 seed 里已能播放的章节与其余目录，只把本次新下载且更完整的章节替换进来。首次安装与整代重建传 `False`，仍从头生成。没有声明该参数的插件维持旧签名，流水线按两参数调用。`build_derived` 还接受可选的 `chapters` 关键字：局部下载时流水线把本次选中的剧情键传进来，插件只重编译这些章节，其余章节由合并步骤沿用上一代程序；整代重建不传该参数，必须覆盖全部章节。
 

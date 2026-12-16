@@ -108,10 +108,10 @@ DOTABYSS 的 `story` 会带入该角色的 `hmn_`、`men_` 与 `hmr_` 剧情，`
 
 DOTABYSS 的 `catalog.json` 以包目录为基，与本地旧目录按剧情键、角色 id 合并，包条目优先。合并后按新代际实际内容过滤：
 
-- 剧情要求索引里有该 key，且 `derived/stories/<key>.json` 存在。
+- 剧情要求索引里有该 key，且 `derived/stories/<key>.json` 存在；官方占位行（`catalog: true`，脚本还没下载）例外，保留下载入口，否则新角色会显示「没有剧情」且无法提交下载。
 - 角色保留条件是有立绘、模型、语音或关联剧情；衣装只保留变体 key 在索引里的项，Live2D 与语音只保留派生文件存在的项。
 - 剧情窗口文档只在文件存在时保留，否则 `ui` 为 `null`，播放层退回简化文本框。
-- 重建的目录写入新代际号，`source` 与新索引一致，`source_mode` 沿用包目录的取值。复用的剧情程序、立绘场景等派生文件保留包内原代际号；播放层只按 `source`（`asset_version` 与 `catalog_hash`）比较内容身份，`generation` 仅校验是否为安全路径段。
+- 重建的目录写入新代际号，`source` 与新索引一致，`source_mode` 沿用包目录的取值。包内派生文档与目录合并时复用的本地派生 JSON 都改写为新代际号与 `source`；播放层只按 `source`（`asset_version` 与 `catalog_hash`）比较内容身份，`generation` 仅校验是否为安全路径段。
 
 TSKX 重建 `book.json`、`story.json` 与 `derived/view/` 三份文档。`book.json` 按官方单位证据保留可列入角色目录的单位，并重算角色与单位计数；图鉴语音按后缀复用其他单位一致名称，`vo_h`/`vo_z` 不进入图鉴列表，未知后缀明确标为未命名。有同号官方角色章节、本地还没有剧情的单位可保留最小记录；`story.json` 给这类单位留一条 `catalogOnly` 占位章，下载并编译后由下一次离线导入替换成真实分集。`story.json` 按最终索引里的章节裁剪主线、活动与角色剧情，重算集数与章数。标题卡规格与图片从包内复制，缺失时剧情标题卡退化为不显示。
 

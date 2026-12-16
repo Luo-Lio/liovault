@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import ipaddress
 import re
 import threading
@@ -409,3 +410,49 @@ def _not_modified(header: str | None, mtime: float) -> bool:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return int(mtime) <= int(parsed.timestamp())
+
+
+def _content_etag(body: bytes) -> str:
+    """按正文内容生成强 ETag。
+
+    观看层 HTML/JS/CSS 用内容而不是 mtime 做验证器：升级解压可能保留旧
+    修改时间，按时间比对会把新文件误判成未变化，浏览器于是继续用旧界面。
+
+    Args:
+        body: 完整响应正文。
+
+    Returns:
+        str: 带双引号的强 ETag。
+
+    复杂度:
+        时间 O(正文大小)，空间 O(1)。
+    """
+    return '"' + hashlib.sha256(body).hexdigest() + '"'
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    """判断 ``If-None-Match`` 是否命中当前 ETag。
+
+    支持 ``*``、逗号分隔列表与 ``W/`` 弱前缀；比较的是不透明标签本身。
+
+    Args:
+        header: 请求头原值（可 ``None``）。
+        etag: 当前资源的强 ETag（含双引号）。
+
+    Returns:
+        bool: 任一候选标签与 ``etag`` 相同，或候选为 ``*``。
+
+    复杂度:
+        时间 O(头长度)，空间 O(1)。
+    """
+    if not header:
+        return False
+    for candidate in header.split(","):
+        value = candidate.strip()
+        if value == "*":
+            return True
+        if value.startswith("W/"):
+            value = value[2:]
+        if value == etag:
+            return True
+    return False
