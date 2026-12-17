@@ -185,10 +185,17 @@ def load_journal(path: str | Path | None = None) -> list[dict[str, Any]]:
     for task_id in order:
         doc = records[task_id]
         if doc.get("state") in OPEN_STATES:
-            doc = {**doc, "state": "failed", "error": INTERRUPTED_MESSAGE, "endedAt": now}
+            doc = {
+                **doc,
+                "state": "failed",
+                "error": INTERRUPTED_MESSAGE,
+                "endedAt": now,
+                "ended_at": now,
+            }
             records[task_id] = doc
-        # 旧版本只写 endedAt;界面与任务记录统一读 ended_at。
-        if "ended_at" not in doc and isinstance(doc.get("endedAt"), str):
+        # 旧版本只写 endedAt;新记录 to_wire 的 ended_at 在中断前是 null。
+        # 界面与任务记录统一读 ended_at,缺失或为空时用 endedAt 补上。
+        if not doc.get("ended_at") and isinstance(doc.get("endedAt"), str):
             doc = {**doc, "ended_at": doc["endedAt"]}
         result.append(doc)
     return result

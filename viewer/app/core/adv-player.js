@@ -268,20 +268,29 @@ export function attachPlayer({
     se: 0.6,
     voice: 0.9,
     // 原版消息窗自带 message_bg 底图(深蓝几何纹),它是窗口的一部分,不是可选遮罩。
-    // 早先默认 0 把底图整块隐掉,正文和名字就浮在 CG 上——和原版差得最明显的一处。
-    windowAlpha: 1,
+    // 官方默认透明度是 50%:底图半透明地压在 CG 上,既保留窗口层次又能看见画面。
+    windowAlpha: 0.5,
+    // 左下头像的取景微调:缩放倍数、纵向与横向偏移,单位是半身高度。
+    faceZoom: 1.2,
+    faceOffset: 0.4,
+    faceShift: 0.3,
   })
   const settings = { ...DEFAULT_SETTINGS }
+  const SETTINGS_KEY = 'dsv.tskx.settings.v4'
+  const LEGACY_SETTINGS_KEY = 'dsv.tskx.settings.v3'
   try {
-    // v3:窗口底色默认值从 0 改成 1,旧键里存着 0,读进来会继续把底图藏掉,
-    // 所以换代而不是静默迁移——播放设置本来就是可重置的偏好。
-    Object.assign(settings, JSON.parse(localStorage.getItem('dsv.tskx.settings.v3') ?? '{}'))
+    // v4:窗口底图默认值改为官方的 50%。旧键里的值(0 或 1)都是错误默认值留下的,
+    // 第一次读 v4 时统一复位;之后用户自己调的值照常保存。
+    const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null')
+    const legacy = stored ?? JSON.parse(localStorage.getItem(LEGACY_SETTINGS_KEY) ?? 'null')
+    if (legacy && typeof legacy === 'object') Object.assign(settings, legacy)
+    if (!stored) settings.windowAlpha = DEFAULT_SETTINGS.windowAlpha
   } catch {
     // 旧版本或手改坏的本地值直接忽略,用默认值。
   }
   const LIMITS = {
     textSpeed: [0.5, 3], autoSpeed: [0.5, 3], bgm: [0, 1], se: [0, 1],
-    voice: [0, 1], windowAlpha: [0, 1],
+    voice: [0, 1], windowAlpha: [0, 1], faceZoom: [0.5, 2], faceOffset: [-0.5, 0.5], faceShift: [-0.5, 0.5],
   }
   for (const [key, [min, max]] of Object.entries(LIMITS)) {
     const value = Number(settings[key])
@@ -291,7 +300,7 @@ export function attachPlayer({
   /** @returns {void} 把设置写回本地。 */
   function saveSettings() {
     try {
-      localStorage.setItem('dsv.tskx.settings.v3', JSON.stringify(settings))
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
     } catch {
       // 隐私模式下 localStorage 会抛错,设置只在本次会话生效。
     }
@@ -396,9 +405,9 @@ export function attachPlayer({
   /**
    * 按演出模式调整消息窗底图的不透明度。
    *
-   * 原版在背景演出(CG)期间把消息窗底图淡掉,只留名字条与正文(AdvProbe 采集
-   * 1046001 第♥話的 shot_0028 实证)。观看设置里的``windowAlpha``是普通场景的
-   * 基准值,演出期间压到 0,结束后回到设置值。
+   * 底图透明度只跟观看设置走。原版在 CG 期间仍然保留消息窗(AdvProbe 采集
+   * Ch11170028 的官方截图可见半透明窗口压在 CG 上),不能因为进入演出模式就
+   * 把整块底图隐掉。
    * @returns {void}
    */
   function applyWindowAlpha() {
@@ -406,35 +415,141 @@ export function attachPlayer({
       const image = registry.get(`${path}/RootChildren/MessageWindowCanvas/Image`)
       if (!image) continue
       image.style.transition = isSilent() ? '' : 'opacity 200ms linear'
-      image.style.opacity = state.eventMode ? '0' : String(settings.windowAlpha)
+      image.style.opacity = String(settings.windowAlpha)
     }
   }
 
   /** 当前消息窗的 FaceIcon 与里面的小像;只有默认消息窗有 FaceIcon。 */
   let faceNode = null
   let faceImg = null
+  /** FaceIcon 里的站姿立绘视图与它当前的角色键;同一角色不重复挂载。 */
+  let faceBust = null
+  let faceViewer = null
+  let faceViewerKey = ''
+  /** 当前表情皮肤；换句时热切，重挂后补一次。 */
+  let lastFaceSkin = ''
+  /** 头像淡化的右边界参照(消息窗正文节点)。 */
+  let faceMaskTarget = null
   let lastSpeaker = ''
+
+  /**
+   * 收起 FaceIcon 里的站姿立绘视图。
+   * @returns {void}
+   */
+  function clearFaceBust() {
+    faceViewer?.destroy?.()
+    faceViewer = null
+    faceViewerKey = ''
+    if (faceBust) faceBust.replaceChildren()
+  }
+
+  /** @returns {void} 取景设置变化后按当前说话人重挂头像。 */
+  function remountFaceBust() {
+    if (!lastSpeaker) return
+    clearFaceBust()
+    setFaceIcon(lastSpeaker, lastFaceSkin)
+  }
+
+  /**
+   * 头像只在与会话框重叠的部分淡化:从正文左边缘开始往右渐隐。
+   * @returns {void}
+   */
+  function updateFaceMask() {
+    if (!faceBust) return
+    const faceRect = faceNode?.getBoundingClientRect?.()
+    const targetRect = faceMaskTarget?.getBoundingClientRect?.()
+    const clear = () => {
+      faceBust.style.maskImage = ''
+      faceBust.style.webkitMaskImage = ''
+    }
+    if (!faceRect || !targetRect || !(faceRect.width > 0)) {
+      clear()
+      return
+    }
+    const stop = Math.max(0, Math.min(1, (targetRect.left - faceRect.left) / faceRect.width))
+    if (stop >= 0.999) {
+      clear()
+      return
+    }
+    const fade = `linear-gradient(to right, #000 0%, #000 ${(stop * 100).toFixed(1)}%, transparent 100%)`
+    faceBust.style.maskImage = fade
+    faceBust.style.webkitMaskImage = fade
+  }
 
   /**
    * 画说话人小像。
    *
-   * 原版在消息窗左侧的 FaceIcon 槽位放当前说话人的小像。这里只按"有说话人且能
-   * 查到该角色的图鉴图标"决定是否显示,与角色是否已经站在台上无关——立绘在场时
-   * 小像照样出现(这是消息窗预制件预留的位置)。背景演出(CG)期间原版把窗口装饰
-   * 一起收起,小像也隐藏;缺图时留空,不画空框。
+   * 原版在消息窗左侧的 FaceIcon 槽位放当前说话人的**站姿立绘**半身像(AdvProbe
+   * 采集 Ch11170028 实证:目标资源是 ch_<单位>_m1_SkeletonData.asset),不是图鉴
+   * 缩略图。这里优先把同一套骨架挂进槽位并取景到上半身;骨架不可用或运行库缺失
+   * 时才退回图鉴缩略图。背景演出(CG)期间原版把窗口装饰一起收起,小像也隐藏。
    * @param {string} speaker - 当前台词的名字列。@returns {void}
    */
-  function setFaceIcon(speaker) {
+  function setFaceIcon(speaker, skin) {
     lastSpeaker = speaker ?? ''
+    if (skin !== undefined) lastFaceSkin = String(skin || '')
     if (!faceNode) return
-    const base = characterBaseName(lastSpeaker)
-    const url = base && !state.eventMode ? (assets?.iconOf?.(lastSpeaker) ?? null) : null
-    if (!url) {
+    // 主角说话不画头像;CG/演出期间原版一般也收起左下立绘。
+    const faceBase = characterBaseName(lastSpeaker).trim()
+    // クロト(克洛托)是主角;主角说话时原版不画左下头像。
+    const protagonist = /^(?:主人公|クロト|克洛托|<user>|<player>|プレイヤー|あなた)$/iu.test(faceBase)
+      || /<user>|<player>/iu.test(lastSpeaker)
+    if (state.eventMode || protagonist) {
       faceNode.hidden = true
       return
     }
-    if (faceImg && faceImg.getAttribute('src') !== url) faceImg.src = url
-    faceNode.hidden = false
+    if (lastFaceSkin) faceViewer?.setFace?.(lastFaceSkin)
+    // 舞台上同一角色正在用哪套变体，头像就用哪套；其次是官方名表，最后 m1/m0。
+    let variant = ''
+    const baseName = characterBaseName(lastSpeaker).toLowerCase()
+    for (const slot of slots.values()) {
+      if (characterBaseName(slot.name).toLowerCase() !== baseName) continue
+      const slotKey = String(slot.assetKey || '')
+      const tail = slotKey.includes('_') ? slotKey.slice(slotKey.lastIndexOf('_') + 1) : ''
+      if (/^[a-z0-9]+$/iu.test(tail)) { variant = tail; break }
+    }
+    const hit = lastSpeaker
+      ? (assets?.portraitOf?.(lastSpeaker, variant) ?? assets?.characterOf?.(lastSpeaker) ?? null)
+      : null
+    const key = hit ? String(hit.role?.key ?? hit.urls.skel) : ''
+    if (key && assets?.mount && faceBust) {
+      if (key !== faceViewerKey) {
+        clearFaceBust()
+        try {
+          faceViewer = assets.mount(faceBust, hit.urls, {
+            height: faceNode.clientHeight || 240,
+            // 官方 FaceIcon 是静态半身像:只画上半身,表情靠换皮肤。
+            focus: 'bust',
+            bustZoom: settings.faceZoom,
+            bustOffset: settings.faceOffset,
+            bustShift: settings.faceShift,
+            paused: true,
+            prefer: ['wait'],
+            loop: true,
+          })
+          faceViewerKey = key
+          faceViewer.booted?.then(() => {
+            if (lastFaceSkin) faceViewer?.setFace?.(lastFaceSkin)
+          }).catch(() => {})
+        } catch {
+          faceViewer = null
+          faceViewerKey = ''
+        }
+      }
+      if (faceViewer) {
+        if (faceImg) faceImg.hidden = true
+        faceNode.hidden = false
+        updateFaceMask()
+        return
+      }
+    }
+    clearFaceBust()
+    const url = lastSpeaker ? (assets?.iconOf?.(lastSpeaker) ?? null) : null
+    if (faceImg) {
+      faceImg.hidden = !url
+      if (url && faceImg.getAttribute('src') !== url) faceImg.src = url
+    }
+    faceNode.hidden = !url
   }
 
   /**
@@ -835,6 +950,8 @@ export function attachPlayer({
   function useWindow(kind) {
     const key = WINDOW_PATHS.has(kind) ? kind : ''
     if (key === state.window && windowNode) return
+    // 换窗口时旧 FaceIcon 整棵子树都作废,先卸掉里面的 Spine 视图。
+    clearFaceBust()
     state.window = key
     for (const node of windows) node.hidden = node !== registry.get(WINDOW_PATHS.get(key))
     windowNode = registry.get(WINDOW_PATHS.get(key)) ?? null
@@ -861,7 +978,25 @@ export function attachPlayer({
         faceNode.append(img)
       }
       faceImg = img
+      let bust = faceNode.querySelector(':scope > .story-face-bust')
+      if (!bust) {
+        bust = element(doc, 'div', '', 'story-face-bust')
+        bust.style.position = 'absolute'
+        bust.style.inset = '0px'
+        bust.style.overflow = 'hidden'
+        bust.style.pointerEvents = 'none'
+        faceNode.append(bust)
+      }
+      faceBust = bust
       faceNode.hidden = true
+      // 层序:消息窗底图在最下,头像压在上面(只在重叠处淡化),正文与名字再往上。
+      faceNode.style.zIndex = '1'
+      const canvasNode = inner(registry, path, 'MessageWindowCanvas')
+      if (canvasNode) canvasNode.style.zIndex = '0'
+      const textsNode = inner(registry, path, 'MessageTexts')
+      if (textsNode) textsNode.style.zIndex = '2'
+      if (nameSlot) nameSlot.parentElement.style.zIndex = '2'
+      faceMaskTarget = bodySlot ? bodySlot.parentElement : null
     }
     if (windowNode) windowNode.hidden = state.hidden
     if (nameBg) nameBg.hidden = true
@@ -984,11 +1119,12 @@ export function attachPlayer({
    * @param {number} seconds - 过渡秒数。 @returns {void}
    */
   function setFade(cover, color, seconds) {
-    if (color) {
-      fadeColor = color
-      fadeOverlay.style.backgroundColor = color
-    }
-    fadeOverlay.style.transition = !isSilent() && seconds > 0 ? `opacity ${seconds}s linear` : ''
+    if (color) fadeColor = color
+    // 静默重放只更新逻辑颜色,不碰画面:否则重放里的淡出会停在黑屏,
+    // 而定位的目的正是看目标位置的画面。
+    if (isSilent()) return
+    fadeOverlay.style.backgroundColor = fadeColor
+    fadeOverlay.style.transition = seconds > 0 ? `opacity ${seconds}s linear` : ''
     fadeOverlay.style.visibility = 'visible'
     void fadeOverlay.offsetHeight
     fadeOverlay.style.opacity = cover ? '1' : '0'
@@ -1557,7 +1693,9 @@ export function attachPlayer({
    * @param {(string|number)[]} args - text 指令参数表。@returns {string} 本句正文。
    */
   function setLine(args) {
-    const speaker = storyText(argText(args, 0))
+    const rawSpeaker = storyText(argText(args, 0))
+    // 名字条显示角色名,不带「-服装」后缀;没有后缀的名字(如 XELOS-1)原样保留。
+    const speaker = assets?.displayNameOf?.(rawSpeaker) ?? rawSpeaker
     // 只影响名字的显示文本;立绘、语音与回调仍按原文匹配。
     const shownSpeaker = speakerLabel ? storyText(speakerLabel(speaker)) : speaker
     const line = storyText(argText(args, 1))
@@ -1572,7 +1710,7 @@ export function attachPlayer({
       nameSlot.textContent = shownSpeaker
     }
     if (nameBg) nameBg.hidden = !shownSpeaker
-    setFaceIcon(speaker)
+    setFaceIcon(rawSpeaker, argText(args, 8).trim())
     if (!isSilent()) {
       backlog.push({ speaker: shownSpeaker, text: line, voice: argText(args, 2), cursor: state.cursor })
       onLine?.({ speaker, text: line })
@@ -1962,7 +2100,7 @@ export function attachPlayer({
 
     const grid = element(doc, 'div', '', 'story-settings-grid')
     settingsControls = []
-    const row = (label, key, min, max, step, format) => {
+    const row = (label, key, min, max, step, format, onChange) => {
       const wrap = element(doc, 'label', '', 'story-settings-row')
       wrap.append(element(doc, 'span', label, 'story-settings-label'))
       const input = doc.createElement('input')
@@ -1977,6 +2115,7 @@ export function attachPlayer({
         settings[key] = Number(input.value)
         output.textContent = format(settings[key])
         applySettings()
+        onChange?.(settings[key])
         saveSettings()
       })
       wrap.append(input, output)
@@ -1989,6 +2128,9 @@ export function attachPlayer({
     row('音效音量', 'se', 0, 1, 0.05, (value) => `${Math.round(value * 100)}%`)
     row('语音音量', 'voice', 0, 1, 0.05, (value) => `${Math.round(value * 100)}%`)
     row('消息窗底图', 'windowAlpha', 0, 1, 0.05, (value) => `${Math.round(value * 100)}%`)
+    row('头像缩放', 'faceZoom', 0.5, 2, 0.05, (value) => `${Math.round(value * 100)}%`, remountFaceBust)
+    row('头像纵向', 'faceOffset', -0.5, 0.5, 0.05, (value) => `${Math.round(value * 100)}%`, remountFaceBust)
+    row('头像横向', 'faceShift', -0.5, 0.5, 0.05, (value) => `${Math.round(value * 100)}%`, remountFaceBust)
     panel.append(grid)
 
     const actions = element(doc, 'div', '', 'story-settings-actions')
@@ -2001,6 +2143,7 @@ export function attachPlayer({
         control.output.textContent = control.format(settings[control.key])
       }
       applySettings()
+      remountFaceBust()
       saveSettings()
     })
     actions.append(reset)
@@ -2781,6 +2924,7 @@ export function attachPlayer({
       unregisterMedia()
       stopTyping()
       stopVoice()
+      clearFaceBust()
       clearTimeout(timer)
       clearTimeout(bgFadeTimer)
       clearTimeout(fadeTimer)

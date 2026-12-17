@@ -368,6 +368,35 @@ export async function fetchPanelInfo({ fetchImpl = globalThis.fetch } = {}) {
 }
 
 /**
+ * 读取 Windows 防火墙放行状态。
+ * @param {{fetchImpl?: typeof fetch}} [options] - 可注入的 fetch。
+ * @returns {Promise<{supported: boolean, port: number, ruleName: string, ruleExists: boolean, admin: boolean}>} 状态文档。
+ * @throws {Error} 接口失败或响应缺少 `ruleExists` 时。
+ */
+export async function fetchFirewallStatus({ fetchImpl = globalThis.fetch } = {}) {
+  const doc = await requestJson("/api/panel/firewall", { fetchImpl, label: "防火墙状态" })
+  if (!isObject(doc) || typeof doc.ruleExists !== "boolean") throw new Error("防火墙响应缺少 ruleExists")
+  return doc
+}
+
+/**
+ * 请求为当前端口添加防火墙放行规则；普通进程会弹出一次管理员授权。
+ * @param {{fetchImpl?: typeof fetch}} [options] - 可注入的 fetch。
+ * @returns {Promise<object>} 放行结果，含 `ok`、`message` 与状态字段。
+ * @throws {Error} 接口失败或响应缺少 `ok` 时。
+ */
+export async function allowFirewallPort({ fetchImpl = globalThis.fetch } = {}) {
+  const doc = await requestWithBody("/api/panel/firewall", {
+    fetchImpl,
+    method: "POST",
+    body: "{}",
+    label: "防火墙放行",
+  })
+  if (!isObject(doc) || typeof doc.ok !== "boolean") throw new Error("防火墙响应缺少 ok")
+  return doc
+}
+
+/**
  * 读取服务日志尾部。
  * @param {{fetchImpl?: typeof fetch, limit?: number}} [options] - 可注入的 fetch 与行数。
  * @returns {Promise<{lines: string[], file: string}>} 日志行与文件名。

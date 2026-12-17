@@ -16,7 +16,7 @@ import {
   hasAcceptedDisclaimer, markDisclaimerAccepted
 } from "./core/disclaimer.js";
 import { showLaunchNoticeOnce } from "./core/notice.js";
-import { downloadDiagnostics } from "./core/panel.js";
+import { downloadDiagnostics, formatBytes as formatCleanupBytes } from "./core/panel.js";
 
 (function () {
   "use strict";
@@ -1758,6 +1758,29 @@ import { downloadDiagnostics } from "./core/panel.js";
   var repairRestartHint = $("#repairRestartHint");
   var repairBusy = false;
   var repairCanRun = false;
+  var cleanupSection = $("#cleanupSection");
+  var cleanupScanBtn = $("#cleanupScanBtn");
+  var cleanupRunBtn = $("#cleanupRunBtn");
+  var cleanupLocalNote = $("#cleanupLocalNote");
+  var cleanupStatus = $("#cleanupStatus");
+  var cleanupProgress = $("#cleanupProgress");
+  var cleanupError = $("#cleanupError");
+  var cleanupOverview = $("#cleanupOverview");
+  var cleanupOverviewFiles = $("#cleanupOverviewFiles");
+  var cleanupOverviewBytes = $("#cleanupOverviewBytes");
+  var cleanupResults = $("#cleanupResults");
+  var cleanupResultsTitle = $("#cleanupResultsTitle");
+  var cleanupGameList = $("#cleanupGameList");
+  var cleanupConfirm = $("#cleanupConfirm");
+  var cleanupConfirmBtn = $("#cleanupConfirmBtn");
+  var cleanupCancelBtn = $("#cleanupCancelBtn");
+  var cleanupBusy = false;
+  var cleanupCanRun = false;
+  var cleanupConfirming = false;
+  var cleanupJob = null;
+  var cleanupPollTimer = 0;
+  var cleanupPollToken = 0;
+  var cleanupCompletionNotified = false;
   var settingsLastFocus = null;
   var libraryLocation = null;
   var locationJob = null;
@@ -1771,6 +1794,7 @@ import { downloadDiagnostics } from "./core/panel.js";
     if (!sessionIsLocal) return;
     if (!settingsDialog.hidden) return;
     setRepairAvailability(true);
+    setCleanupAvailability(true);
     if (!tasksDrawer.hidden) closeTasks(false);
     if (!appsDrawer.hidden) closeApps(false);
     settingsLastFocus = opener || document.activeElement;
@@ -1782,6 +1806,7 @@ import { downloadDiagnostics } from "./core/panel.js";
     loadSettingsForms();
     connectionSettings.refresh();
     selectSettingsTab("general");
+    loadCleanupJob();
     window.setTimeout(function () { settingsClose.focus(); }, 30);
   }
 
@@ -1802,7 +1827,10 @@ import { downloadDiagnostics } from "./core/panel.js";
     settingsPanels.forEach(function (panel) {
       panel.hidden = panel.dataset.panel !== tab;
     });
-    if (tab === "storage") loadLocation();
+    if (tab === "storage") {
+      loadLocation();
+      loadCleanupJob();
+    }
     if (tab === "update" && updateCenter) updateCenter.refresh();
     if (tab === "connection") connectionSettings.refresh();
     if (tab === "plugins") pluginSettings.refresh();
@@ -2443,6 +2471,445 @@ import { downloadDiagnostics } from "./core/panel.js";
 
   if (repairCheckBtn) repairCheckBtn.addEventListener("click", checkRepair);
   if (repairRunBtn) repairRunBtn.addEventListener("click", runRepair);
+
+  /* ---------- 清理残留资源 ---------- */
+  function cleanupCount(value) {
+    return typeof value === "number" && isFinite(value) ? TASK_COUNT_FORMAT.format(value) : "—";
+  }
+
+  function cleanupGameName(gameId) {
+    var catalog = catalogById[gameId];
+    if (catalog && catalog.title) return catalog.title;
+    var definition = registryById[gameId];
+    return definition && definition.name ? definition.name : gameId || "未知游戏";
+  }
+
+  function cleanupCategoryText(counts) {
+    if (!counts || typeof counts !== "object") return "";
+    return [
+      ["旧索引", counts.indexes],
+      ["资源", counts.assets],
+      ["暂存", counts.staging],
+      ["临时", counts.temp],
+      ["目录", counts.dirs]
+    ].filter(function (item) {
+      return typeof item[1] === "number" && item[1] > 0;
+    }).map(function (item) {
+      return item[0] + " " + cleanupCount(item[1]);
+    }).join(" · ");
+  }
+
+  function cleanupItemStatus(item, mode) {
+    if (!item) return "";
+    if (mode === "scan") {
+      if (item.status === "busy") return item.reason || "有下载任务，已跳过";
+      if (item.status === "error") return item.reason || "扫描失败";
+      if (item.hasWork) return "可清理";
+      return "没有待清理项";
+    }
+    if (item.status === "skipped") return item.reason || "已跳过";
+    if (item.status === "error") return item.reason || "清理失败";
+    return "已清理";
+  }
+
+  function renderCleanupRows(scanOrResult, mode) {
+    if (!cleanupGameList) return;
+    cleanupGameList.textContent = "";
+    var games = scanOrResult && Array.isArray(scanOrResult.games) ? scanOrResult.games.slice() : [];
+    var library = scanOrResult && scanOrResult.library;
+    if (library) {
+      games.push({
+        game: "__library__",
+        kind: "library",
+        status: library.status,
+        reason: library.reason,
+        files: library.files,
+        bytes: library.bytes,
+        dirs: library.dirs,
+        hasWork: library.hasWork,
+        removedFiles: library.removedFiles,
+        removedDirs: library.removedDirs,
+        freedBytes: library.freedBytes,
+        plannedFiles: library.plannedFiles
+      });
+    }
+    if (!games.length) {
+      var empty = document.createElement("li");
+      empty.className = "cleanup-empty";
+      empty.textContent = mode === "result" ? "没有可展示的清理明细。" : "没有发现游戏或库级残留。";
+      cleanupGameList.appendChild(empty);
+      return;
+    }
+    games.forEach(function (item) {
+      if (!item) return;
+      var row = document.createElement("li");
+      row.className = "cleanup-item";
+      var main = document.createElement("div");
+      main.className = "cleanup-item-main";
+      var title = document.createElement("strong");
+      title.className = "cleanup-item-title";
+      title.textContent = item.kind === "library" ? "库级暂存" : cleanupGameName(item.game);
+      if (item.kind === "orphan") title.textContent += "（孤儿索引）";
+      main.appendChild(title);
+
+      var meta = document.createElement("div");
+      meta.className = "cleanup-item-meta";
+      var files = mode === "result" ? item.removedFiles : item.files;
+      var bytes = mode === "result" ? item.freedBytes : item.bytes;
+      var bits = [];
+      if (typeof files === "number") bits.push((mode === "result" ? "已移除 " : "待清理 ") + cleanupCount(files) + " 个文件");
+      if (typeof bytes === "number") bits.push((mode === "result" ? "释放 " : "预计释放 ") + formatCleanupBytes(bytes));
+      if (mode === "scan") {
+        var categoryText = cleanupCategoryText(item.counts);
+        if (categoryText) bits.push(categoryText);
+        if (item.recoverStaging === true) bits.push("含可恢复暂存");
+      } else if (typeof item.plannedFiles === "number" && item.plannedFiles !== item.removedFiles) {
+        bits.push("计划 " + cleanupCount(item.plannedFiles) + " 个文件");
+      }
+      meta.textContent = bits.join(" · ") || "—";
+      main.appendChild(meta);
+      row.appendChild(main);
+
+      var state = document.createElement("span");
+      state.className = "cleanup-item-state";
+      state.dataset.state = item.status || "idle";
+      state.textContent = cleanupItemStatus(item, mode);
+      row.appendChild(state);
+      cleanupGameList.appendChild(row);
+    });
+  }
+
+  function renderCleanupOverview(files, bytes, mode) {
+    if (!cleanupOverview) return;
+    cleanupOverview.hidden = false;
+    cleanupOverviewFiles.textContent = (mode === "result" ? "已移除 " : "待清理 ") + cleanupCount(files) + " 个文件";
+    cleanupOverviewBytes.textContent = (mode === "result" ? "已释放 " : "预计释放 ") + formatCleanupBytes(bytes);
+  }
+
+  function setCleanupAvailability(isLocal) {
+    if (!cleanupSection) return;
+    cleanupSection.setAttribute("aria-disabled", String(!isLocal));
+    cleanupSection.classList.toggle("is-disabled", !isLocal);
+    if (cleanupLocalNote) cleanupLocalNote.hidden = isLocal;
+    if (cleanupScanBtn) cleanupScanBtn.disabled = !isLocal || cleanupBusy;
+    if (cleanupRunBtn) cleanupRunBtn.disabled = !isLocal || cleanupBusy || !cleanupCanRun || cleanupConfirming;
+    if (cleanupConfirmBtn) cleanupConfirmBtn.disabled = !isLocal || cleanupBusy || !cleanupCanRun;
+  }
+
+  function setCleanupBusy(busy, action) {
+    cleanupBusy = busy;
+    if (cleanupSection) cleanupSection.setAttribute("aria-busy", String(busy));
+    if (cleanupScanBtn) cleanupScanBtn.textContent = busy && action === "scan" ? "扫描中…" : "扫描残留资源";
+    if (cleanupRunBtn) cleanupRunBtn.textContent = busy && action === "run" ? "清理中…" : "清理残留文件";
+    setCleanupAvailability(sessionIsLocal);
+  }
+
+  function stopCleanupPoll() {
+    window.clearTimeout(cleanupPollTimer);
+    cleanupPollTimer = 0;
+    cleanupPollToken += 1;
+  }
+
+  function cleanupResponseError(response) {
+    return response.text().then(function (text) {
+      var message = String(text || "").trim();
+      try {
+        var doc = JSON.parse(message);
+        if (doc && typeof doc.detail === "string") message = doc.detail;
+        else if (doc && typeof doc.message === "string") message = doc.message;
+      } catch (e) {}
+      message = message.replace(/^\s*\d{3}\s+/u, "").trim();
+      return message || "请求失败（" + response.status + "）";
+    });
+  }
+
+  function cleanupProgressText(job) {
+    var progress = job && job.progress;
+    if (!progress) return "";
+    var message = typeof progress.message === "string" ? progress.message.trim() : "";
+    var done = typeof progress.done === "number" ? cleanupCount(progress.done) : "—";
+    var total = typeof progress.total === "number" ? cleanupCount(progress.total) : "—";
+    return (message || "正在处理…") + "（" + done + " / " + total + "）";
+  }
+
+  function cleanupCompletionSummary(result) {
+    if (!result) return "清理完成";
+    var message = "清理完成，释放 " + formatCleanupBytes(result.freedBytes || 0);
+    var skipped = typeof result.skippedGames === "number" ? result.skippedGames : 0;
+    var failed = typeof result.failedGames === "number" ? result.failedGames : 0;
+    if (skipped || failed) {
+      var extras = [];
+      if (skipped) extras.push(skipped + " 个游戏已跳过");
+      if (failed) extras.push(failed + " 个游戏清理失败");
+      message += "；" + extras.join("，");
+    }
+    return message;
+  }
+
+  function renderCleanupJob(job) {
+    if (!job || typeof job !== "object") throw new Error("清理任务状态格式无效。");
+    var previous = cleanupJob;
+    cleanupJob = job;
+    if (cleanupStatus) cleanupStatus.classList.remove("is-error");
+    if (cleanupError) {
+      cleanupError.hidden = true;
+      cleanupError.textContent = "";
+    }
+    if (cleanupProgress) {
+      cleanupProgress.hidden = job.state !== "running";
+      cleanupProgress.textContent = job.state === "running" ? cleanupProgressText(job) : "";
+    }
+
+    if (job.state === "running") {
+      cleanupCanRun = false;
+      cleanupConfirming = false;
+      if (cleanupConfirm) cleanupConfirm.hidden = true;
+      if (cleanupStatus) {
+        cleanupStatus.dataset.state = "running";
+        cleanupStatus.textContent = job.kind === "cleanup" ? "正在清理残留文件…" : "正在扫描残留资源…";
+      }
+      setCleanupBusy(true, job.kind === "cleanup" ? "run" : "scan");
+      return;
+    }
+
+    setCleanupBusy(false, "");
+    if (job.state === "failed") {
+      cleanupCanRun = false;
+      cleanupConfirming = false;
+      if (cleanupConfirm) cleanupConfirm.hidden = true;
+      if (cleanupStatus) {
+        cleanupStatus.dataset.state = "error";
+        cleanupStatus.textContent = "清理任务失败。";
+      }
+      if (cleanupError) {
+        cleanupError.textContent = job.error || "清理任务失败，请重试或查看程序日志。";
+        cleanupError.hidden = false;
+      }
+      setCleanupAvailability(sessionIsLocal);
+      return;
+    }
+
+    if (job.state === "done" && job.kind === "scan" && job.scan) {
+      var scan = job.scan;
+      var scanHasWork = scan.hasWork === true;
+      cleanupCanRun = scanHasWork;
+      cleanupConfirming = false;
+      if (cleanupConfirm) cleanupConfirm.hidden = true;
+      if (cleanupResultsTitle) cleanupResultsTitle.textContent = "扫描结果";
+      if (cleanupResults) cleanupResults.hidden = false;
+      renderCleanupRows(scan, "scan");
+      renderCleanupOverview(scan.totalFiles || 0, scan.totalBytes || 0, "scan");
+      if (cleanupStatus) {
+        cleanupStatus.dataset.state = scanHasWork ? "issue" : "ok";
+        cleanupStatus.textContent = scanHasWork
+          ? "扫描完成，发现 " + cleanupCount(scan.totalFiles || 0) + " 个文件可清理，预计释放 " + formatCleanupBytes(scan.totalBytes || 0) + "。"
+          : "扫描完成，未发现可清理的残留资源。";
+      }
+      setCleanupAvailability(sessionIsLocal);
+      return;
+    }
+
+    if (job.state === "done" && job.kind === "cleanup" && job.result) {
+      var result = job.result;
+      cleanupCanRun = false;
+      cleanupConfirming = false;
+      if (cleanupConfirm) cleanupConfirm.hidden = true;
+      if (cleanupResultsTitle) cleanupResultsTitle.textContent = "清理结果";
+      if (cleanupResults) cleanupResults.hidden = false;
+      renderCleanupRows(result, "result");
+      renderCleanupOverview(result.removedFiles || 0, result.freedBytes || 0, "result");
+      var hasIssues = (result.failedGames || 0) > 0 || (result.skippedGames || 0) > 0;
+      if (cleanupStatus) {
+        cleanupStatus.dataset.state = hasIssues ? "issue" : "ok";
+        cleanupStatus.textContent = hasIssues
+          ? cleanupCompletionSummary(result) + "。请查看下方明细。"
+          : cleanupCompletionSummary(result) + "。需要再次清理时请重新扫描。";
+      }
+      if (previous && previous.state === "running" && !cleanupCompletionNotified) {
+        cleanupCompletionNotified = true;
+        toast(cleanupCompletionSummary(result));
+        loadLocation();
+        loadStats();
+      }
+      setCleanupAvailability(sessionIsLocal);
+      return;
+    }
+
+    cleanupCanRun = false;
+    if (cleanupConfirm) cleanupConfirm.hidden = true;
+    if (cleanupStatus) {
+      cleanupStatus.dataset.state = "idle";
+      cleanupStatus.textContent = "尚未扫描残留资源。";
+    }
+    setCleanupAvailability(sessionIsLocal);
+  }
+
+  function pollCleanupJob() {
+    stopCleanupPoll();
+    var pollToken = cleanupPollToken;
+    if (!sessionIsLocal) return Promise.resolve(null);
+    return fetch("/api/library/cleanup/job", { cache: "no-store", headers: { Accept: "application/json" } })
+      .then(function (response) {
+        if (!response.ok) return cleanupResponseError(response).then(function (message) { throw new Error(message); });
+        return response.json();
+      })
+      .then(function (job) {
+        if (pollToken !== cleanupPollToken) return null;
+        renderCleanupJob(job);
+        if (job && job.state === "running") {
+          cleanupPollTimer = window.setTimeout(function () {
+            if (pollToken === cleanupPollToken) pollCleanupJob();
+          }, 700);
+        }
+        return job;
+      })
+      .catch(function (error) {
+        if (pollToken !== cleanupPollToken) return null;
+        stopCleanupPoll();
+        setCleanupBusy(false, "");
+        if (cleanupStatus) {
+          cleanupStatus.dataset.state = "error";
+          cleanupStatus.textContent = "清理任务状态读取失败。";
+        }
+        if (cleanupError) {
+          cleanupError.textContent = error && error.message ? error.message : "无法读取清理任务状态。";
+          cleanupError.hidden = false;
+        }
+        return null;
+      });
+  }
+
+  function loadCleanupJob() {
+    if (!sessionIsLocal) return Promise.resolve(null);
+    stopCleanupPoll();
+    var requestToken = cleanupPollToken;
+    return fetch("/api/library/cleanup/job", { cache: "no-store", headers: { Accept: "application/json" } })
+      .then(function (response) {
+        if (!response.ok) return cleanupResponseError(response).then(function (message) { throw new Error(message); });
+        return response.json();
+      })
+      .then(function (job) {
+        if (requestToken !== cleanupPollToken) return null;
+        renderCleanupJob(job);
+        if (job && job.state === "running") pollCleanupJob();
+        return job;
+      })
+      .catch(function (error) {
+        if (requestToken !== cleanupPollToken) return null;
+        if (cleanupStatus) {
+          cleanupStatus.dataset.state = "error";
+          cleanupStatus.textContent = "清理状态读取失败。";
+        }
+        if (cleanupError) {
+          cleanupError.textContent = error && error.message ? error.message : "无法读取清理状态。";
+          cleanupError.hidden = false;
+        }
+        return null;
+      });
+  }
+
+  function startCleanupScan() {
+    if (!sessionIsLocal || cleanupBusy) return Promise.resolve(null);
+    stopCleanupPoll();
+    var requestToken = cleanupPollToken;
+    cleanupCanRun = false;
+    cleanupConfirming = false;
+    cleanupCompletionNotified = false;
+    if (cleanupConfirm) cleanupConfirm.hidden = true;
+    if (cleanupResults) cleanupResults.hidden = true;
+    if (cleanupOverview) cleanupOverview.hidden = true;
+    if (cleanupError) { cleanupError.hidden = true; cleanupError.textContent = ""; }
+    cleanupJob = { state: "running", kind: "scan" };
+    if (cleanupStatus) {
+      cleanupStatus.dataset.state = "running";
+      cleanupStatus.textContent = "正在扫描残留资源…";
+    }
+    setCleanupBusy(true, "scan");
+    return fetch("/api/library/cleanup/scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({})
+    }).then(function (response) {
+      if (!response.ok) return cleanupResponseError(response).then(function (message) { throw new Error(message); });
+      return response.json();
+    }).then(function (job) {
+      if (requestToken !== cleanupPollToken) return null;
+      renderCleanupJob(job);
+      if (job && job.state === "running") pollCleanupJob();
+      return job;
+    }).catch(function (error) {
+      setCleanupBusy(false, "");
+      if (cleanupStatus) {
+        cleanupStatus.dataset.state = "error";
+        cleanupStatus.textContent = "扫描残留资源失败。";
+      }
+      if (cleanupError) {
+        cleanupError.textContent = error && error.message ? error.message : "无法开始扫描残留资源。";
+        cleanupError.hidden = false;
+      }
+      return null;
+    });
+  }
+
+  function requestCleanupConfirmation() {
+    if (!sessionIsLocal || cleanupBusy || !cleanupCanRun) return;
+    cleanupConfirming = true;
+    if (cleanupConfirm) cleanupConfirm.hidden = false;
+    setCleanupAvailability(sessionIsLocal);
+    if (cleanupCancelBtn) cleanupCancelBtn.focus();
+  }
+
+  function cancelCleanupConfirmation() {
+    cleanupConfirming = false;
+    if (cleanupConfirm) cleanupConfirm.hidden = true;
+    setCleanupAvailability(sessionIsLocal);
+  }
+
+  function runCleanup() {
+    if (!sessionIsLocal || cleanupBusy || !cleanupCanRun || !cleanupConfirming) return Promise.resolve(null);
+    stopCleanupPoll();
+    var requestToken = cleanupPollToken;
+    cleanupConfirming = false;
+    cleanupCompletionNotified = false;
+    if (cleanupConfirm) cleanupConfirm.hidden = true;
+    if (cleanupError) { cleanupError.hidden = true; cleanupError.textContent = ""; }
+    cleanupJob = { state: "running", kind: "cleanup" };
+    if (cleanupStatus) {
+      cleanupStatus.dataset.state = "running";
+      cleanupStatus.textContent = "正在清理残留文件…";
+    }
+    setCleanupBusy(true, "run");
+    return fetch("/api/library/cleanup/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ confirm: "cleanup" })
+    }).then(function (response) {
+      if (!response.ok) return cleanupResponseError(response).then(function (message) { throw new Error(message); });
+      return response.json();
+    }).then(function (job) {
+      if (requestToken !== cleanupPollToken) return null;
+      renderCleanupJob(job);
+      if (job && job.state === "running") pollCleanupJob();
+      return job;
+    }).catch(function (error) {
+      setCleanupBusy(false, "");
+      if (cleanupStatus) {
+        cleanupStatus.dataset.state = "error";
+        cleanupStatus.textContent = "清理残留文件失败。";
+      }
+      if (cleanupError) {
+        cleanupError.textContent = error && error.message ? error.message : "无法开始清理残留文件。";
+        cleanupError.hidden = false;
+      }
+      return null;
+    });
+  }
+
+  if (cleanupScanBtn) cleanupScanBtn.addEventListener("click", startCleanupScan);
+  if (cleanupRunBtn) cleanupRunBtn.addEventListener("click", requestCleanupConfirmation);
+  if (cleanupCancelBtn) cleanupCancelBtn.addEventListener("click", cancelCleanupConfirmation);
+  if (cleanupConfirmBtn) cleanupConfirmBtn.addEventListener("click", runCleanup);
+  window.addEventListener("beforeunload", stopCleanupPoll);
 
   storageMigrateBtn.addEventListener("click", function () {
     if (storageBusy) return;
@@ -3245,6 +3712,9 @@ import { downloadDiagnostics } from "./core/panel.js";
     loadPanelInfo();
     loadLocation();
     loadTasks();
+  });
+  readSessionLocal().then(function (isLocal) {
+    if (isLocal) loadCleanupJob();
   });
 
   homepageRegistryReady = loadRegistry().then(function (registry) {

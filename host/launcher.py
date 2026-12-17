@@ -36,6 +36,7 @@ from host.app_update import AppUpdateService
 from host.apps import list_apps, start_install
 from host.auth import AUTH_NAME, AuthStore
 from host.game_update import GameUpdateCenter
+from host.library_cleanup import LibraryCleanupService
 from host.library_location import LibraryLocationService
 from host.logs import get_logger
 from host.maintenance import make_uninstall_fn
@@ -132,7 +133,7 @@ class Launcher:
         self._index_path = index_path
         self._cdn = cdn
         self._opener = opener
-        # 程序更新与插件更新共用代理设置;其它外部请求保持原样。
+        # 程序更新、插件更新与翻译源取回共用代理设置;其它外部请求保持原样。
         self._update_opener = opener if opener is not None else ProxyOpener(self._update_proxy)
         self._plugin_repository = PluginRepository(
             PLUGIN_INDEX_URL, opener=self._update_opener
@@ -165,6 +166,17 @@ class Launcher:
             tasks_provider=lambda: (
                 self._host.tasks if self._host is not None else None
             ),
+        )
+        self._cleanup = LibraryCleanupService(
+            current_root=(
+                lambda: Path(self._host.library_root)
+                if self._host is not None
+                else Path(library_root)
+            ),
+            tasks_provider=lambda: (
+                self._host.tasks if self._host is not None else None
+            ),
+            on_library_changed=self._location.invalidate_size_cache,
         )
         self._repair = RepairService(
             get_settings=lambda: self._settings["current"],
@@ -578,6 +590,7 @@ class Launcher:
             lan_enabled=settings.lan_enabled,
             lan_address=settings.lan_address,
             library_location=self._location,
+            library_cleanup=self._cleanup,
             repair=self._repair,
         )
         # 多个 host 共享同一份历史列表:旧 host 的清理/新 host 的合并都写回这里。
@@ -589,7 +602,7 @@ class Launcher:
         )
         host.translation_source = TranslationSourceService(
             data_root=writable_root(),
-            opener=self._opener,
+            opener=self._update_opener,
         )
         host.game_update = GameUpdateCenter(
             library_root=Path(library_root).resolve(),

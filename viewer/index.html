@@ -515,6 +515,37 @@
             <p class="repair-restart" id="repairRestartHint" role="status" hidden>请关闭并重新打开程序后生效</p>
           </div>
         </div>
+        <div class="cleanup-section" id="cleanupSection" role="group" aria-labelledby="cleanupTitle" aria-disabled="true">
+          <div class="cleanup-head">
+            <div class="cleanup-copy">
+              <h4 id="cleanupTitle">清理残留资源</h4>
+              <p>保留当前索引与最近 3 个旧版本；清理更旧的索引、不再被保留索引或按需清单引用的资源与孤儿索引、未完成暂存和临时文件。不动下载缓存、其他游戏与用户设置；有下载任务的游戏会跳过。</p>
+            </div>
+            <div class="cleanup-controls">
+              <button class="btn btn-quiet" type="button" id="cleanupScanBtn" disabled>扫描残留资源</button>
+              <button class="btn btn-solid" type="button" id="cleanupRunBtn" disabled>清理残留文件</button>
+            </div>
+          </div>
+          <p class="cleanup-local-note" id="cleanupLocalNote" role="status">清理程序只允许在本机操作。</p>
+          <p class="cleanup-status" id="cleanupStatus" role="status" aria-live="polite" data-state="idle">尚未扫描残留资源。</p>
+          <p class="cleanup-progress" id="cleanupProgress" role="status" aria-live="polite" hidden></p>
+          <p class="cleanup-error" id="cleanupError" role="alert" hidden></p>
+          <div class="cleanup-overview" id="cleanupOverview" hidden>
+            <span id="cleanupOverviewFiles">—</span>
+            <span id="cleanupOverviewBytes">—</span>
+          </div>
+          <div class="cleanup-results" id="cleanupResults" hidden>
+            <h5 id="cleanupResultsTitle">扫描结果</h5>
+            <ul class="cleanup-list" id="cleanupGameList" aria-label="残留资源明细"></ul>
+          </div>
+          <div class="cleanup-confirm" id="cleanupConfirm" role="group" aria-labelledby="cleanupConfirmTitle" hidden>
+            <p id="cleanupConfirmTitle">这会删除扫描出的残留文件，且无法从 LioVault 撤销。确认继续吗？</p>
+            <div class="cleanup-confirm-actions">
+              <button class="btn btn-ghost" type="button" id="cleanupCancelBtn">取消</button>
+              <button class="btn btn-danger" type="button" id="cleanupConfirmBtn">确认清理</button>
+            </div>
+          </div>
+        </div>
         <div class="setting-row">
           <div class="setting-text"><span class="setting-name">迁移到新位置</span><span class="setting-help">只把库资源复制到新目录，校验后切换；不搬存储根下的 data、plugins、updates，也不迁移设置与任务记录。旧目录保留，确认无误后可手动删除。</span></div>
           <button class="btn btn-quiet" type="button" id="storageMigrateBtn">迁移…</button>
@@ -650,6 +681,13 @@
           <div><dt>绑定地址</dt><dd id="settingsBind">—</dd></div>
         </dl>
         <p class="settings-note" id="settingsLanStatus" role="status">正在读取服务信息…</p>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">Windows 防火墙</span>
+            <span class="setting-help" id="settingsFirewallStatus" role="status">正在检查防火墙…</span>
+          </div>
+          <button class="btn btn-quiet" type="button" id="settingsFirewallFix" disabled>放行端口</button>
+        </div>
 
         <div class="conn-grid">
           <div class="conn-block conn-address">
@@ -709,7 +747,7 @@
 
           <div class="conn-block conn-block-wide">
             <h4>更新代理</h4>
-            <p class="conn-hint">程序更新与插件更新使用的网络出口。开着 VPN 却提示网络不通时，先选「自动检测系统代理」；检测不到（例如浏览器插件或 PAC 代理）再选手动填写，填 VPN 客户端的 HTTP 代理地址，常见为 127.0.0.1:7890。</p>
+            <p class="conn-hint">程序更新、插件更新与汉化词表下载使用的网络出口。国内访问翻译源可能不稳定，必要时在此配置代理；开着 VPN 却提示网络不通时，先选「自动检测系统代理」；检测不到（例如浏览器插件或 PAC 代理）再选手动填写，填 VPN 客户端的 HTTP 代理地址，常见为 127.0.0.1:7890。</p>
             <div class="conn-proxy-row">
               <label class="conn-field" for="settingsProxyMode">
                 <span>代理方式</span>

@@ -438,6 +438,12 @@ class LibraryLocationService:
             storage_norm, library_norm
         )
 
+    def invalidate_size_cache(self) -> None:
+        """清空库与存储根占用缓存,供清理删除文件后立即刷新统计。"""
+        with self._size_lock:
+            self._size_cache = None
+            self._storage_size_cache = None
+
     def library_bytes(self, *, refresh: bool = False) -> int:
         """统计当前库普通文件的总字节数(不跟随链接,进程内缓存)。
 
@@ -717,6 +723,10 @@ class LibraryLocationService:
         with self._job_lock:
             if self._job.get("state") in ACTIVE_JOB_STATES:
                 raise LibraryLocationError(409, "已有存储迁移或接管任务在进行")
+            if self._tasks_provider is not None:
+                manager = self._tasks_provider()
+                if manager is not None and getattr(manager, "blocked_reason", None) is not None:
+                    raise LibraryLocationError(409, "任务队列已冻结，无法同时运行库迁移或接管")
             self._job = {
                 **self._idle_job(),
                 "state": "running",

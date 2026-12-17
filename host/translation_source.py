@@ -5,8 +5,9 @@
 带条件请求（``If-None-Match`` / ``If-Modified-Since``），离线或上游失败时沿用
 上一次成功的内容。
 
-当前只接入 ``translation.lolida.best`` 的星騎士翻譯組繁中项目；新增来源时把
-主机加入 :data:`ALLOWED_HOSTS`，不要放开任意 URL。
+当前接入 ``translation.lolida.best`` 的星騎士翻譯組繁中项目和
+``cdn.jsdelivr.net`` 上的 DOTABYSS 汉化文件；来源按主机与路径前缀成对限制，
+不要放开任意 URL。
 """
 
 from __future__ import annotations
@@ -26,11 +27,17 @@ from urllib.parse import urlsplit
 from core.fsutil import atomic_write_json
 from core.version import APP_VERSION
 
-#: 允许取回的翻译源主机；只接受 HTTPS 且不带凭据。
-ALLOWED_HOSTS = frozenset({"translation.lolida.best"})
-
-#: 允许的路径前缀，避免把翻译源当通用代理。
-ALLOWED_PATH_PREFIX = "/download/"
+#: 允许取回的翻译源主机与路径前缀；避免把服务当通用代理。
+ALLOWED_SOURCE_PREFIXES = frozenset(
+    {
+        ("translation.lolida.best", "/download/"),
+        (
+            "cdn.jsdelivr.net",
+            "/gh/liuyuns2/Dot-abyess-Lienchu-version@main/"
+            "dotabyss-translation-client-version-s88037zz/",
+        ),
+    }
+)
 
 #: 单份译文的响应上限。当前最大组件远小于此值。
 MAX_TRANSLATION_BYTES = 16 * 1024 * 1024
@@ -119,17 +126,50 @@ def validate_source_url(url: str) -> str:
     parsed = urlsplit(text)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("翻译源地址必须是 HTTPS 地址")
-    if parsed.hostname not in ALLOWED_HOSTS:
+    allowed_prefixes = tuple(
+        prefix
+        for host, prefix in ALLOWED_SOURCE_PREFIXES
+        if parsed.hostname == host
+    )
+    if not allowed_prefixes:
         raise ValueError(f"翻译源主机不在允许列表: {parsed.hostname}")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("翻译源地址不能带用户名或密码")
     if parsed.port not in (None, 443):
         raise ValueError("翻译源地址只能使用默认 HTTPS 端口")
-    if not parsed.path.startswith(ALLOWED_PATH_PREFIX):
+    if not any(parsed.path.startswith(prefix) for prefix in allowed_prefixes):
         raise ValueError("翻译源路径不在允许范围")
-    if parsed.fragment:
+    if "#" in text:
         raise ValueError("翻译源地址不能带片段")
     return text
+
+
+def _is_translation_document(document: Any) -> bool:
+    """只接受字符串叶子构成的嵌套 JSON 对象。"""
+    if not isinstance(document, dict):
+        return False
+    return all(
+        isinstance(key, str)
+        and (
+            isinstance(value, str)
+            or (isinstance(value, dict) and _is_translation_document(value))
+        )
+        for key, value in document.items()
+    )
+
+
+def _convert_translation_values(
+    document: dict[str, Any], simplify: Callable[[str], str]
+) -> dict[str, Any]:
+    """递归转换译文叶子，保留原文键与对象结构。"""
+    return {
+        key: (
+            simplify(value)
+            if isinstance(value, str)
+            else _convert_translation_values(value, simplify)
+        )
+        for key, value in document.items()
+    }
 
 
 class TranslationSourceService:
@@ -170,6 +210,13 @@ class TranslationSourceService:
         self._simplify = simplify or _opencc_convert
         self._locks_guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
+        self._conversion_locks_guard = threading.Lock()
+        self._conversion_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._converted_cache_guard = threading.Lock()
+        self._converted_cache: dict[
+            tuple[str, str], tuple[Any, Any, int, dict[str, Any]]
+        ] = {}
+        self._source_generations: dict[str, int] = {}
         self._refreshes_guard = threading.Lock()
         self._refreshing: set[str] = set()
 
@@ -177,7 +224,7 @@ class TranslationSourceService:
 
     def fetch(
         self, url: str, *, refresh: bool = False, variant: str = "hant"
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         """取回一份译文；缓存命中时立即返回，过期缓存后台校验。
 
         Args:
@@ -186,7 +233,7 @@ class TranslationSourceService:
             variant: ``hant`` 原样返回，``hans`` 把译文值转成简体。
 
         Returns:
-            dict[str, str]: 原文到译文的映射。
+            dict[str, Any]: 叶子为译文字符串的嵌套原文到译文映射。
 
         Raises:
             ValueError: 地址或变体不合法。
@@ -204,14 +251,17 @@ class TranslationSourceService:
             cached, meta = self._read_cache(key)
             if refresh or cached is None:
                 document = self._download(target, key, cached, meta)
+                _, meta = self._read_cache(key)
             else:
                 document = cached
                 refresh_in_background = not self._cache_is_fresh(meta)
+            with self._converted_cache_guard:
+                source_generation = self._source_generations.get(key, 0)
         if refresh_in_background:
             self._start_background_refresh(target, key)
         if chosen == "hans":
             # 只转换译文值；键是游戏原文，必须保持原样才能匹配。
-            return {source: self._simplify(target_text) for source, target_text in document.items()}
+            return self._converted_document(key, document, meta, source_generation)
         return document
 
     # --- 缓存 -----------------------------------------------------------------
@@ -222,7 +272,7 @@ class TranslationSourceService:
     def _meta_path(self, key: str) -> Path:
         return self.cache_dir / f"{key}.meta.json"
 
-    def _read_cache(self, key: str) -> tuple[dict[str, str] | None, dict[str, Any]]:
+    def _read_cache(self, key: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
         """读缓存；文件缺失、损坏或形状不对时当作没有缓存。"""
         try:
             document = json.loads(self._data_path(key).read_text(encoding="utf-8"))
@@ -231,15 +281,67 @@ class TranslationSourceService:
             return None, {}
         if not isinstance(meta, dict):
             return None, {}
-        if not isinstance(document, dict):
+        if not _is_translation_document(document):
             return None, {}
-        for source, target in document.items():
-            if not isinstance(source, str) or not isinstance(target, str):
-                return None, {}
         return document, meta
 
+    def _conversion_lock_for(self, key: tuple[str, str]) -> threading.Lock:
+        with self._conversion_locks_guard:
+            lock = self._conversion_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._conversion_locks[key] = lock
+            return lock
+
+    def _converted_document(
+        self,
+        key: str,
+        document: dict[str, Any],
+        meta: dict[str, Any],
+        source_generation: int,
+    ) -> dict[str, Any]:
+        """按源缓存元数据复用简体结果，不把转换结果写入磁盘。"""
+        cache_key = (key, "hans")
+        fetched_at = meta.get("fetchedAt")
+        etag = meta.get("etag")
+        with self._conversion_lock_for(cache_key):
+            with self._converted_cache_guard:
+                current_generation = self._source_generations.get(key, 0)
+                cached = self._converted_cache.get(cache_key)
+                if (
+                    current_generation == source_generation
+                    and cached is not None
+                    and cached[:3] == (fetched_at, etag, source_generation)
+                ):
+                    return cached[3]
+
+            converted = _convert_translation_values(document, self._simplify)
+            with self._converted_cache_guard:
+                if self._source_generations.get(key, 0) == source_generation:
+                    self._converted_cache[cache_key] = (
+                        fetched_at,
+                        etag,
+                        source_generation,
+                        converted,
+                    )
+            return converted
+
+    def _invalidate_converted_cache(self, key: str) -> None:
+        """令此 URL 的转换结果失效；源缓存可能已更新。"""
+        with self._converted_cache_guard:
+            self._source_generations[key] = self._source_generations.get(key, 0) + 1
+            for cache_key in tuple(self._converted_cache):
+                if cache_key[0] == key:
+                    del self._converted_cache[cache_key]
+
     def _write_cache(
-        self, key: str, url: str, document: dict[str, str], *, etag: str | None, last_modified: str | None
+        self,
+        key: str,
+        url: str,
+        document: dict[str, Any],
+        *,
+        etag: str | None,
+        last_modified: str | None,
     ) -> None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self._data_path(key), document)
@@ -252,6 +354,7 @@ class TranslationSourceService:
                 "lastModified": last_modified,
             },
         )
+        self._invalidate_converted_cache(key)
 
     # --- 下载 -----------------------------------------------------------------
 
@@ -302,9 +405,9 @@ class TranslationSourceService:
         self,
         url: str,
         key: str,
-        cached: dict[str, str] | None,
+        cached: dict[str, Any] | None,
         meta: dict[str, Any],
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
         etag = meta.get("etag")
         last_modified = meta.get("lastModified")
@@ -356,11 +459,10 @@ class TranslationSourceService:
             document = json.loads(raw.decode("utf-8"))
         except (UnicodeError, ValueError):
             raise TranslationSourceError("翻译源响应不是有效的 UTF-8 JSON") from None
-        if not isinstance(document, dict):
-            raise TranslationSourceError("翻译源响应必须是 JSON 对象")
-        for source, target in document.items():
-            if not isinstance(source, str) or not isinstance(target, str):
-                raise TranslationSourceError("翻译源响应必须是原文到译文的字符串映射")
+        if not _is_translation_document(document):
+            raise TranslationSourceError(
+                "翻译源响应必须是原文到译文的字符串映射，允许嵌套对象但不允许数组或非字符串叶子"
+            )
 
         self._write_cache(
             key,

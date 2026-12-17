@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import threading
 from collections.abc import Mapping
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from pathlib import Path
 from typing import Any
 
 from collector.fetch import fetch_bundle, no_proxy_opener
+from collector.pipeline.errors import Cancelled
+from collector.pipeline.pool import DaemonPool, wait_for_result
 from collector.pipeline.progress import _notify, _raise_if_cancelled
 from core.library.schema import SourceRef
 from core.module import optional_capability
@@ -97,7 +99,8 @@ def _download_bundles(
         stream_bundles: 模块是否流式导出；为真时不保留原始字节。
         download_workers: 并发数，``<=1`` 走串行路径。
         on_progress: 进度回调；在**主线程**按完成顺序上报。
-        should_cancel: 取消谓词；提交每个任务前与每次进度后各检查一次。
+        should_cancel: 取消谓词；提交每个任务前与每次进度后检查一次，等待完成时
+            每 0.2 秒检查一次，命中后不再等卡住的在途请求。
         tolerate_failures: 为真时单个包失败只记入错误表并继续取其余包；
             为假时保持原语义，任一包失败立即中止整批。
         on_bundle: 可选回调 ``on_bundle(name, raw)``，每个包取到并上报进度后
@@ -148,21 +151,33 @@ def _download_bundles(
         )
 
     if workers == 1 or total <= 1:
-        for position, (name, ref) in enumerate(items, start=1):
-            # 取消检查点①：每个下载项开始前。
-            _raise_if_cancelled(should_cancel)
-            try:
-                raw = _fetch_bundle_bytes(
-                    module, cdn, name, ref, cache_dir, opener, source
+        # 串行也放到守护线程里跑：网络请求卡住时主线程仍能按 0.2 秒轮询取消，
+        # 命中后立刻退出，不把任务锁和进程退出一起拖住。
+        pool = DaemonPool(1, thread_name_prefix="dsv-download")
+        try:
+            for position, (name, ref) in enumerate(items, start=1):
+                # 取消检查点①：每个下载项开始前。
+                _raise_if_cancelled(should_cancel)
+                future = pool.submit(
+                    _fetch_bundle_bytes, module, cdn, name, ref, cache_dir, opener, source
                 )
-            except Exception as exc:
-                if not tolerate_failures:
+                try:
+                    raw = wait_for_result(future, should_cancel)
+                except Cancelled:
                     raise
-                failures[name] = f"{type(exc).__name__}: {exc}"
-                continue
-            absorb(name, raw, position)
-            if on_bundle is not None:
-                on_bundle(name, raw)
+                except Exception as exc:
+                    if not tolerate_failures:
+                        raise
+                    failures[name] = f"{type(exc).__name__}: {exc}"
+                    continue
+                absorb(name, raw, position)
+                if on_bundle is not None:
+                    on_bundle(name, raw)
+        except BaseException:
+            # 取消或失败时不等在途请求；它在线程结束后自行收尾。
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
         return raw_bundles, measured, failures
 
     def thread_opener():
@@ -176,7 +191,7 @@ def _download_bundles(
     def one(name: str, ref: Mapping[str, Any]) -> bytes:
         return _fetch_bundle_bytes(module, cdn, name, ref, cache_dir, thread_opener(), source)
 
-    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dsv-download")
+    pool = DaemonPool(workers, thread_name_prefix="dsv-download")
     if on_bundle is not None:
         window = workers * 2
         # 边下边导出：在途窗口限制在 2×workers，回调消费完一个再补下一个，
@@ -200,7 +215,10 @@ def _download_bundles(
             position = 0
             while pending:
                 _raise_if_cancelled(should_cancel)
-                done, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
+                # 带超时地等：全部在途请求都卡住时，取消也要在 0.2 秒内生效。
+                done, _ = wait(
+                    tuple(pending), timeout=0.2, return_when=FIRST_COMPLETED
+                )
                 for future in done:
                     name = pending.pop(future)
                     position += 1
@@ -215,10 +233,13 @@ def _download_bundles(
                     absorb(name, raw, position)
                     on_bundle(name, raw)
                     submit_next()
-        finally:
+        except BaseException:
             for future in pending:
                 future.cancel()
-            pool.shutdown(wait=True)
+            # 取消或失败时不等在途请求，让任务立刻收尾并释放采集锁。
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
         return raw_bundles, measured, failures
 
     futures = {}
@@ -226,21 +247,31 @@ def _download_bundles(
         for name, ref in items:
             _raise_if_cancelled(should_cancel)
             futures[pool.submit(one, name, ref)] = name
-        for position, future in enumerate(as_completed(futures), start=1):
-            name = futures[future]
-            try:
-                raw = future.result()
-            except Exception as exc:
-                if not tolerate_failures:
-                    raise
-                failures[name] = f"{type(exc).__name__}: {exc}"
-                continue
-            absorb(name, raw, position)
-            # 取消检查点②：进度回调之后再看一次，取消后不再补下剩余包。
+        position = 0
+        pending_set = set(futures)
+        while pending_set:
             _raise_if_cancelled(should_cancel)
-    finally:
+            done, pending_set = wait(
+                pending_set, timeout=0.2, return_when=FIRST_COMPLETED
+            )
+            for future in done:
+                name = futures[future]
+                position += 1
+                try:
+                    raw = future.result()
+                except Exception as exc:
+                    if not tolerate_failures:
+                        raise
+                    failures[name] = f"{type(exc).__name__}: {exc}"
+                    continue
+                absorb(name, raw, position)
+                # 取消检查点②：进度回调之后再看一次，取消后不再补下剩余包。
+                _raise_if_cancelled(should_cancel)
+    except BaseException:
         for future in futures:
             future.cancel()
-        # 在途请求无法打断；等它们收尾，缓存写入是幂等的，下次直接命中。
-        pool.shutdown(wait=True)
+        # 取消或失败时不等在途请求，让任务立刻收尾并释放采集锁。
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    pool.shutdown(wait=True)
     return raw_bundles, measured, failures

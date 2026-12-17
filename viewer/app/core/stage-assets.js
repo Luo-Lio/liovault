@@ -332,6 +332,45 @@ export function assetResolver(index, assetBase, catalog, titles, fetchImpl, alia
     return urls ? { urls, role } : null
   }
 
+  /**
+   * FaceIcon 用的半身像素材:优先用舞台上正在使用的那套变体,其次 m1/m0。
+   * 与 {@link characterOf} 不同,这里已知变体时不再走服装后缀启发式。
+   * @param {string} name - 剧本显示名(可带服装后缀)。
+   * @param {string} [variant] - 指定变体,如 ``m1``。
+   * @returns {{urls: object, role: object}|null} 立绘地址与所属角色;对不上返回 null。
+   */
+  const portraitOf = (name, variant = '') => {
+    const text = String(name ?? '').trim()
+    if (!text) return null
+    const base = characterBaseName(text)
+    const unit = officialOf(text)?.unit || unitHint
+    const list = candidates.get(base) ?? []
+    const pool = unit ? list.filter((item) => String(item.id) === String(unit)) : list
+    const wanted = String(variant || '')
+    const role = (wanted ? pool.find((item) => item.variant === wanted && item.portrait) : null)
+      ?? pool.find((item) => item.variant === 'm1' && item.portrait)
+      ?? pool.find((item) => item.variant === 'm0' && item.portrait)
+      ?? pool.find((item) => item.portrait)
+      ?? null
+    if (!role) return null
+    const urls = partUrls(role.portrait, assetBase)
+    return urls ? { urls, role } : null
+  }
+
+  /**
+   * 名字条用的显示名:能确认是「角色-服装」时去掉服装后缀,其它带连字符的
+   * 名字(如 XELOS-1)原样保留,不按第一个连字符盲切。
+   * @param {string} name - 剧本显示名。
+   * @returns {string} 显示名。
+   */
+  const displayNameOf = (name) => {
+    const text = String(name ?? '').trim()
+    if (!text) return ''
+    const base = characterBaseName(text)
+    if (base && base !== text && (candidates.has(base) || officialTable.has(text))) return base
+    return text
+  }
+
   // 图鉴图标:文件名是 ``chara_<单位号>_2_1.png``,同一单位有多个尺寸。
   // 惰性建表,只有真要画说话人小像时才扫一遍索引。
   let iconEntries = null
@@ -474,6 +513,8 @@ export function assetResolver(index, assetBase, catalog, titles, fetchImpl, alia
     spriteOf,
     effectOf,
     characterOf,
+    portraitOf,
+    displayNameOf,
     iconOf,
     spineReady,
     /**

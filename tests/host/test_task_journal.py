@@ -69,6 +69,24 @@ def test_open_tasks_marked_interrupted_on_reload(tmp_path):
     assert records["a"]["endedAt"]
 
 
+def test_interrupted_task_also_fills_ended_at(tmp_path):
+    """被中断的任务写 ended_at;旧记录 ended_at 为 null 时用 endedAt 补齐。"""
+    path = tmp_path / "tasks.jsonl"
+    lines = [
+        {"id": "a", "state": "running", "game": "tskx", "scope": {}, "progress": None,
+         "error": None, "generation": None, "started_at": "t1", "ended_at": None},
+        {"id": "b", "state": "done", "game": "tskx", "scope": {}, "progress": None,
+         "error": None, "generation": None, "started_at": "t2", "ended_at": None,
+         "endedAt": "t4"},
+    ]
+    path.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    records = {r["id"]: r for r in load_journal(path)}
+    assert records["a"]["state"] == "failed"
+    assert records["a"]["ended_at"]
+    assert records["a"]["ended_at"] == records["a"]["endedAt"]
+    assert records["b"]["ended_at"] == "t4"
+
+
 def test_corrupt_lines_and_missing_file(tmp_path):
     """坏行跳过、空文件/缺文件为空列表 —— 崩溃留下的半行不毁整个历史。"""
     path = tmp_path / "tasks.jsonl"

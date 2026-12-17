@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from host.library_cleanup import LibraryCleanupError
 from host.library_location import LibraryLocationError
 from host.repair import RepairError
 from host.server._common import _ApiError
@@ -114,13 +115,71 @@ def handle_repair(ctx: ApiContext) -> ApiResult:
     raise _ApiError(404, "未找到该路径")
 
 
+def cleanup_service(ctx: ApiContext):
+    """取得残留资源清理服务;仅本机可用。"""
+    if not ctx.client_is_local():
+        raise _ApiError(403, "清理残留资源只允许在本机操作")
+    service = ctx.host.library_cleanup
+    if service is None:
+        raise _ApiError(503, "本实例未装配残留资源清理服务")
+    return service
+
+
+def cleanup_job(ctx: ApiContext, service) -> ApiResult:
+    """返回残留资源清理任务快照。"""
+    return ApiResult(200, service.job())
+
+
+def cleanup_scan(ctx: ApiContext, service) -> ApiResult:
+    """启动后台扫描残留资源(请求体为空或空对象)。"""
+    ctx.read_empty_json()
+    try:
+        return ApiResult(202, service.start_scan())
+    except LibraryCleanupError as exc:
+        raise _ApiError(exc.status, str(exc)) from None
+
+
+def cleanup_run(ctx: ApiContext, service) -> ApiResult:
+    """确认后启动后台清理残留资源。"""
+    payload = ctx.read_json()
+    try:
+        return ApiResult(202, service.start_cleanup(payload.get("confirm")))
+    except LibraryCleanupError as exc:
+        raise _ApiError(exc.status, str(exc)) from None
+
+
+def handle_cleanup(ctx: ApiContext) -> ApiResult:
+    """分派 ``/api/library/cleanup/{job,scan,run}``。"""
+    service = cleanup_service(ctx)
+    segments = ctx.segments
+    if len(segments) != 4 or segments[:3] != ("api", "library", "cleanup"):
+        raise _ApiError(404, "未找到该路径")
+    action = segments[3]
+    method = ctx.method
+    if action == "job":
+        if method not in ("GET", "HEAD"):
+            raise _ApiError(405, "只接受 GET/HEAD", {"Allow": "GET, HEAD"})
+        return cleanup_job(ctx, service)
+    if action == "scan":
+        if method != "POST":
+            raise _ApiError(405, "只接受 POST", {"Allow": "POST"})
+        return cleanup_scan(ctx, service)
+    if action == "run":
+        if method != "POST":
+            raise _ApiError(405, "只接受 POST", {"Allow": "POST"})
+        return cleanup_run(ctx, service)
+    raise _ApiError(404, "未找到该路径")
+
+
 def handle(ctx: ApiContext) -> ApiResult:
     """按 ``/api/library/**`` 路径分派，并保留服务与来源检查顺序。"""
+    segments = ctx.segments
+    if len(segments) >= 3 and segments[:3] == ("api", "library", "cleanup"):
+        return handle_cleanup(ctx)
     if ctx.host.library_location is None:
         raise _ApiError(503, "本实例未装配存储位置服务")
     if not ctx.client_is_local():
         raise _ApiError(403, "存储位置只允许在本机操作")
-    segments = ctx.segments
     action = segments[2] if len(segments) > 2 else None
     method = ctx.method
     if action == "location" and len(segments) == 3:

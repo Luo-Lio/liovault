@@ -241,6 +241,67 @@ def _entry_files(entries: list[IndexEntry]) -> dict[str, Any]:
     return files
 
 
+#: 内容寻址资产路径 ``assets/<kind>/<sha8>/<原名>``:内容变则路径变。
+_ASSET_PATH_RE = re.compile(r"assets/[^/]+/[0-9a-f]{8}/[^/]+")
+
+
+def _is_content_addressed(relative: str) -> bool:
+    """判断相对路径是否为内容寻址资产(同路径不可能装不同内容)。"""
+    return _ASSET_PATH_RE.fullmatch(relative) is not None
+
+
+def _matches_file(path: Path, size: int, digest: str) -> bool:
+    """磁盘文件是否与索引记录的字节数和摘要一致;读不了按不一致处理。"""
+    try:
+        if path.stat().st_size != size:
+            return False
+        actual_size, actual_digest = _hash_file(path)
+    except OSError:
+        return False
+    return actual_size == size and actual_digest == digest
+
+
+def _drop_conflicting_entries(
+    game_root: Path, entries: list[IndexEntry]
+) -> tuple[list[IndexEntry], list[str]]:
+    """丢掉引用了「活树里已存在但内容不同」的固定路径文件的条目。
+
+    活树文件同时被当前代际索引引用,直接覆盖会改写旧代际的字节,所以冲突条目
+    整条跳过并保留本地版本。内容寻址路径内容变则路径变,不做检查。同一路径
+    只读一次磁盘。
+
+    Args:
+        game_root: 游戏活树根目录。
+        entries: 包内选中的条目。
+
+    Returns:
+        tuple: (保留的条目, 冲突的相对路径,按首次出现排序)。
+    """
+    outcomes: dict[str, bool] = {}
+    conflicts: list[str] = []
+    kept: list[IndexEntry] = []
+    for entry in entries:
+        conflicting = False
+        for item in entry.files:
+            relative = normalize_relative(item.path)
+            if _is_content_addressed(relative):
+                continue
+            matched = outcomes.get(relative)
+            if matched is None:
+                target = game_root.joinpath(*relative.split("/"))
+                matched = not target.exists() or _matches_file(
+                    target, item.bytes, item.sha256
+                )
+                outcomes[relative] = matched
+            if not matched:
+                conflicting = True
+                if relative not in conflicts:
+                    conflicts.append(relative)
+        if not conflicting:
+            kept.append(entry)
+    return kept, conflicts
+
+
 def _assert_safe_target(root: Path, target: Path) -> None:
     try:
         relative = target.relative_to(root)
@@ -452,12 +513,23 @@ def _run_import_locked(
         if not selected_entries:
             raise PackageError("没有选中任何索引条目")
         selected_files = _entry_files(selected_entries)
+        # 固定路径文件已存在且内容不同:整条跳过,保留本地版本。活树文件同时
+        # 被当前代际引用,覆盖会改写旧代际的字节,不能让整个导入因此失败。
+        selected_entries, conflicts = _drop_conflicting_entries(
+            library_root / game, selected_entries
+        )
+        if not selected_entries:
+            preview = "，".join(conflicts[:5])
+            more = f"，另有 {len(conflicts) - 5} 个" if len(conflicts) > 5 else ""
+            raise PackageError(f"选中的文件都已存在且内容不同，无法导入: {preview}{more}")
+        selected_files = _entry_files(selected_entries)
         generation = generation_id_next(library_root, game)
         final_entries = _merge_entries(local_index, selected_entries)
         source = package_index.source
         staged_paths = set(derived_sources)
         warnings = list(dict.fromkeys(
             list(extra_warnings)
+            + [f"跳过冲突文件: {path}" for path in conflicts]
             + [
                 f"缺少可选派生文件: {path.removeprefix('derived/')}"
                 for path in missing_optional
@@ -572,7 +644,7 @@ def _run_import_locked(
                 )
             message = "资源包导入发布完成"
             if warnings:
-                message += f"；缺少 {len(warnings)} 个可选派生文件: "
+                message += f"；{len(warnings)} 条警告: "
                 message += "，".join(warnings[:3])
                 if len(warnings) > 3:
                     message += f"，另有 {len(warnings) - 3} 个"

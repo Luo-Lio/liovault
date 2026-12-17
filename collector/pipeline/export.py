@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from collector.fetch import no_proxy_opener
 from collector.pipeline import download as _download
+from collector.pipeline.pool import DaemonPool, wait_for_result
 from collector.pipeline.progress import _notify, _raise_if_cancelled
 from collector.unity import ExportResult, export_entries
 from core.library.schema import LibraryFile, SourceRef
@@ -78,8 +78,8 @@ class StreamingExporter:
             )
         self._workers = min(8, max(1, int(export_workers)))
         self._pending: list[tuple[str, int, Any]] = []
-        self._pool = ThreadPoolExecutor(
-            max_workers=self._workers, thread_name_prefix="dsv-stream-export"
+        self._pool = DaemonPool(
+            self._workers, thread_name_prefix="dsv-stream-export"
         )
 
     def consume(self, name: str, raw: bytes) -> None:
@@ -98,7 +98,8 @@ class StreamingExporter:
         """等最早提交的导出完成，把文件串行写入暂存。"""
         _raise_if_cancelled(self.should_cancel)
         _name, count, future = self._pending.pop(0)
-        exported = future.result()
+        # 导出是 CPU 解码，一般很快；轮询等待让取消在解码卡住时也能生效。
+        exported = wait_for_result(future, self.should_cancel)
         for key, role, original_name, data in exported.files:
             source_entry = (
                 self._source_by_key_role.get((key, role))
@@ -217,7 +218,7 @@ def _export_selected_streaming(
         finally:
             del raw
 
-    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dsv-export")
+    pool = DaemonPool(workers, thread_name_prefix="dsv-export")
     pending: dict[int, Any] = {}
     next_submit = 0
     try:
@@ -230,7 +231,7 @@ def _export_selected_streaming(
         next_commit = 0
         while next_commit < len(items):
             _raise_if_cancelled(should_cancel)
-            exported = pending.pop(next_commit).result()
+            exported = wait_for_result(pending.pop(next_commit), should_cancel)
             name, entries = items[next_commit]
             for key, role, original_name, data in exported.files:
                 source_entry = source_by_key_role.get((key, role)) or source_by_key.get(key)
@@ -253,10 +254,13 @@ def _export_selected_streaming(
                 name, entries = items[next_submit]
                 pending[next_submit] = pool.submit(export_one, name, entries)
                 next_submit += 1
-    finally:
+    except BaseException:
         for future in pending.values():
             future.cancel()
-        pool.shutdown(wait=True)
+        # 取消或失败时不等在途读取/解码；守护线程收尾即可，不能拖住退出。
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    pool.shutdown(wait=True)
     return result, prewritten_files
 
 

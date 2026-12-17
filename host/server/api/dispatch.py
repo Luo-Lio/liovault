@@ -34,6 +34,8 @@ def dispatch(ctx: ApiContext) -> ApiResult:
         return system.logs(ctx)
     if name == "panel" and param == "info" and len(segments) == 3:
         return system.panel_info(ctx)
+    if name == "panel" and param == "firewall" and len(segments) == 3:
+        return system.firewall(ctx)
     if name == "instance" and param == "activate" and len(segments) == 3:
         return system.activate_instance(ctx)
     if name == "games" and param is None:

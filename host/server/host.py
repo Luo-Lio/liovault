@@ -148,6 +148,7 @@ class LibraryHost:
         task_history: list | None = None,
         log_reader=None,
         library_location=None,
+        library_cleanup=None,
         repair=None,
         plugins=None,
         plugin_repository=None,
@@ -192,6 +193,8 @@ class LibraryHost:
                 ``None`` 时 ``/api/logs/tail`` 返回空列表)。
             library_location: 存储位置服务(:class:`~host.library_location.
                 LibraryLocationService`);``None`` = 不开放 ``/api/library/*``。
+            library_cleanup: 残留资源清理服务(:class:`~host.library_cleanup.
+                LibraryCleanupService`);``None`` = 不装配 ``/api/library/cleanup/*``。
             repair: 安全修复服务(:class:`~host.repair.RepairService`);
                 ``None`` = 未装配 ``/api/repair/*``。
             plugins: 可选的插件管理器;用于注册表、应用列表与插件页面路由。
@@ -235,6 +238,7 @@ class LibraryHost:
         self.task_history = list(task_history) if task_history else []
         self.log_reader = log_reader
         self.library_location = library_location
+        self.library_cleanup = library_cleanup
         self.repair = repair
         self.plugins = plugins
         self.plugin_repository = plugin_repository

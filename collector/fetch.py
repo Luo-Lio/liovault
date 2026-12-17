@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import http.client
 import ntpath
@@ -29,9 +30,12 @@ import os
 import pathlib
 import ssl
 import struct
+import threading
 import time
 import urllib.error
 import urllib.request
+
+from core.fsutil import atomic_write_text
 
 #: UnityFS 包签名(所有 bundle 都以它开头)。
 MAGIC = b"UnityFS\x00"
@@ -56,6 +60,73 @@ def _extended_path(path) -> str:
     if raw.startswith("\\\\"):
         return "\\\\?\\UNC\\" + raw[2:]
     return "\\\\?\\" + raw
+
+
+#: Windows 在目录项或空间耗尽时返回的错误码(ERROR_CANNOT_MAKE)。
+_ERROR_CANNOT_MAKE = 82
+#: 缓存目录无法新建文件时给用户看的说明。
+_CACHE_FULL_HINT = (
+    "缓存目录已满,无法写入缓存文件(常见于 FAT32 单目录条目上限);"
+    "请清理缓存目录或改用 NTFS/exFAT 磁盘"
+)
+
+
+def cache_file(cache_dir, bundle: str) -> pathlib.Path:
+    """返回 bundle 在缓存里的落点:按包名摘要分片,避免单目录条目耗尽。
+
+    FAT32 单目录最多 65,534 个 32 字节目录项,长文件名每 13 个字符占一项,
+    还要各加一项 8.3 短名。上万个长名包平铺在一个目录里会先撞上这个上限,
+    新建文件返回 ``ERROR_CANNOT_MAKE``(Python 显示为 ``PermissionError``)。
+    按摘要前两位分成 256 个子目录后,单个目录只剩几十个包。
+
+    Args:
+        cache_dir: 缓存根目录。
+        bundle: 包名。
+
+    Returns:
+        Path: ``<cache_dir>/<两位十六进制>/<bundle>``。
+
+    复杂度:
+        时间/空间 O(包名长度)。
+    """
+    shard = hashlib.sha256(bundle.encode("utf-8")).hexdigest()[:2]
+    return pathlib.Path(cache_dir) / shard / bundle
+
+
+def _migrate_legacy_cache(cache_root: pathlib.Path, bundle: str, path: pathlib.Path) -> None:
+    """把旧版平铺缓存搬进分片目录(尽力而为,失败按未命中处理)。
+
+    旧布局把所有包平铺在缓存根下,FAT32 上那个目录早已占满。搬迁是同卷改名,
+    不复制字节;失败(被占用、无权限)就放弃,调用方会重新下载。
+
+    Args:
+        cache_root: 缓存根目录。
+        bundle: 包名。
+        path: 分片后的目标路径。
+
+    Returns:
+        None
+
+    复杂度:
+        时间 O(包名长度 + 一次改名),空间 O(1)。
+    """
+    legacy = cache_root / bundle
+    if pathlib.Path(_extended_path(path)).exists():
+        return
+    if not pathlib.Path(_extended_path(legacy)).is_file():
+        return
+    try:
+        pathlib.Path(_extended_path(path.parent)).mkdir(parents=True, exist_ok=True)
+        os.replace(_extended_path(legacy), _extended_path(path))
+    except OSError:
+        return
+    legacy_meta = legacy.with_name(legacy.name + ".meta")
+    if pathlib.Path(_extended_path(legacy_meta)).is_file():
+        with contextlib.suppress(OSError):
+            os.replace(
+                _extended_path(legacy_meta),
+                _extended_path(path.with_name(path.name + ".meta")),
+            )
 
 
 def no_proxy_opener() -> urllib.request.OpenerDirector:
@@ -175,7 +246,9 @@ def fetch_bundle(cdn: str, bundle: str, cache_dir, opener=None, sleep=time.sleep
     if attempts < 1:
         raise ValueError(f"attempts 必须 >= 1,收到 {attempts!r}")
 
-    path = pathlib.Path(cache_dir).absolute() / bundle
+    cache_root = pathlib.Path(cache_dir).absolute()
+    path = cache_file(cache_root, bundle)
+    _migrate_legacy_cache(cache_root, bundle, path)
     cached = _read_valid_cache(path, expected_sha256)
     republished = False
     if cached is not None:
@@ -267,9 +340,22 @@ def fetch_bundle(cdn: str, bundle: str, cache_dir, opener=None, sleep=time.sleep
                     raise RuntimeError(
                         f"bundle {url} SHA-256 不稳定:两次为 {first_mismatch} / {actual}"
                     )
-            pathlib.Path(_extended_path(path.parent)).mkdir(parents=True, exist_ok=True)
+            _retry_locked(
+                lambda: pathlib.Path(_extended_path(path.parent)).mkdir(
+                    parents=True, exist_ok=True
+                )
+            )
             # 默认参数绑定本次的 raw:重试闭包不能捕获循环变量。
-            _retry_locked(lambda data=raw: pathlib.Path(_extended_path(path)).write_bytes(data))
+            try:
+                _retry_locked(
+                    lambda data=raw: _write_cache_bytes(path, data)
+                )
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) == _ERROR_CANNOT_MAKE:
+                    raise PermissionError(
+                        errno.EACCES, _CACHE_FULL_HINT, os.fspath(path)
+                    ) from exc
+                raise
             headers = getattr(resp, "headers", None)
             etag = (headers.get("ETag") if headers is not None else "") or ""
             _write_meta(path, etag.strip(), catalog_version)
@@ -345,9 +431,45 @@ def _write_meta(cache_path: pathlib.Path, etag: str, version: str) -> None:
 
     meta_path = cache_path.with_name(cache_path.name + ".meta")
     with contextlib.suppress(OSError):
-        pathlib.Path(_extended_path(meta_path)).write_text(
-            _json.dumps({"etag": etag, "version": version}), encoding="utf-8"
+        atomic_write_text(
+            _extended_path(meta_path),
+            _json.dumps({"etag": etag, "version": version}),
+            fsync=False,
         )
+
+
+def _write_cache_bytes(path: pathlib.Path, data: bytes) -> None:
+    """先写同目录临时文件再整文件替换,让并发读方只看到完整的旧/新文件。
+
+    取消后的守护下载线程仍可能收尾写同一个包,新任务同时在读写缓存;临时文件
+    + ``os.replace`` 避免读写方看到被截断的半截文件。替换失败(如 FAT32 目录项
+    耗尽)而目标文件存在时退回直接覆盖,不因改名失败让同一个包永远失败。
+
+    Args:
+        path: 缓存文件路径(未加扩展长度前缀)。
+        data: 完整包字节。
+
+    Returns:
+        None
+
+    Raises:
+        OSError: 临时文件写入与替换都失败。
+    """
+    target = pathlib.Path(_extended_path(path))
+    temporary = target.with_name(
+        f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        temporary.write_bytes(data)
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            # 改名失败(被占用、目录项耗尽):覆盖已有目标文件,新文件则原样抛出。
+            target.write_bytes(data)
+    finally:
+        with contextlib.suppress(OSError):
+            if temporary.exists():
+                temporary.unlink()
 
 
 #: 缓存文件被短暂占用(杀毒、索引器、同步盘)时的重试间隔(秒)。
@@ -372,7 +494,10 @@ def _retry_locked(operation, sleep=time.sleep, delays=_CACHE_RETRY_DELAYS):
     for attempt in range(len(delays) + 1):
         try:
             return operation()
-        except PermissionError:
+        except PermissionError as exc:
+            # 目录项或空间耗尽(ERROR_CANNOT_MAKE)不是短暂占用,重试没有意义。
+            if getattr(exc, "winerror", None) == _ERROR_CANNOT_MAKE:
+                raise
             if attempt >= len(delays):
                 raise
             sleep(delays[attempt])
@@ -388,7 +513,8 @@ def _read_valid_cache(path: pathlib.Path, expected_sha256: str | None = None) ->
 
     Returns:
         bytes | None: 命中且校验通过的字节;未命中、结构不合法或哈希不符返回 ``None``
-        (后两种情况下缓存已被改名为 ``<name>.bad``,调用方应重新取包)。
+        (后两种情况下缓存会被改名为 ``<name>.bad``,改名失败时保留原文件;
+        调用方都应重新取包,写入会覆盖原文件)。
     """
     extended_path = pathlib.Path(_extended_path(path))
     if not extended_path.is_file():
@@ -399,9 +525,12 @@ def _read_valid_cache(path: pathlib.Path, expected_sha256: str | None = None) ->
     ok, _why = check_bundle(raw)
     if ok and _hash_matches(raw, expected_sha256):
         return raw
-    _retry_locked(lambda: os.replace(
-        _extended_path(path), _extended_path(path.with_name(path.name + BAD_SUFFIX))
-    ))
+    # 隔离失败不能中止任务:随后的下载会覆盖这个文件。实测 FAT32 目录项
+    # 耗尽时改名永久失败,若在这里抛出,同一个包会让每个任务都失败。
+    with contextlib.suppress(OSError):
+        _retry_locked(lambda: os.replace(
+            _extended_path(path), _extended_path(path.with_name(path.name + BAD_SUFFIX))
+        ))
     return None
 
 

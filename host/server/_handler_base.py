@@ -169,6 +169,7 @@ class _RequestHandlerBase(BaseHTTPRequestHandler):
             standalone_api = decoded in {
                 "/api/logs/tail",
                 "/api/panel/info",
+                "/api/panel/firewall",
                 "/api/panel/qr.svg",
                 "/api/diagnostics",
                 "/api/instance/activate",
@@ -179,6 +180,9 @@ class _RequestHandlerBase(BaseHTTPRequestHandler):
                 "/api/plugins",
                 "/api/repair/status",
                 "/api/repair/run",
+                "/api/library/cleanup/job",
+                "/api/library/cleanup/scan",
+                "/api/library/cleanup/run",
                 "/api/translations/fetch",
             } or decoded.startswith(("/api/auth/", "/api/update/", "/api/plugins/"))
             if (
@@ -440,6 +444,30 @@ class _RequestHandlerBase(BaseHTTPRequestHandler):
         if not isinstance(doc, dict):
             raise _ApiError(400, "请求体必须是 JSON 对象")
         return doc
+
+    def _read_api_json_empty(self) -> None:
+        """读取可选请求体:空体、空白或空 JSON 对象均接受,其余报 400。
+
+        Raises:
+            _ApiError: 413(超限)、400(不是合法 JSON 对象或含字段)。
+
+        复杂度:
+            时间/空间 O(请求体大小)。
+        """
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > API_MAX_BODY:
+            raise _ApiError(413, "请求体过大")
+        raw = self.rfile.read(length) if length > 0 else b""
+        if not raw.strip():
+            return
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise _ApiError(400, "请求体不是合法 JSON") from None
+        if not isinstance(doc, dict):
+            raise _ApiError(400, "请求体必须是 JSON 对象")
+        if doc:
+            raise _ApiError(400, "该接口不接受参数")
 
     def _drain_api_body(self) -> None:
         """读掉无 payload 端点(取消)的请求体,避免 keep-alive 连接错位。

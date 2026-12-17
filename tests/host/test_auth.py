@@ -313,6 +313,15 @@ def test_authenticated_remote_api_allowlist_and_denials(auth_host, monkeypatch):
             if method == "HEAD":
                 assert response.body == b""
 
+    # 汉化取词是观看侧能力:已认证的局域网设备不再被「远程只读」挡住。
+    for method in ("GET", "HEAD"):
+        response = raw(
+            host, method,
+            "/api/translations/fetch?url=https%3A%2F%2Fexample.invalid%2Fx",
+            headers=_headers(host, token),
+        )
+        assert response.status != 403, (method, response.status)
+
     denied = (
         ("GET", "/api/settings", None),
         ("POST", "/api/settings", {"downloadWorkers": 4}),

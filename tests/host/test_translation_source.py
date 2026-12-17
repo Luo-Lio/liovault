@@ -17,6 +17,10 @@ from host.translation_source import (
 from tests.helpers import get, post
 
 SOURCE = "https://translation.lolida.best/download/tsk/tsk_name/zh_Hant/?format=json"
+DOTABYSS_SOURCE = (
+    "https://cdn.jsdelivr.net/gh/liuyuns2/Dot-abyess-Lienchu-version@main/"
+    "dotabyss-translation-client-version-s88037zz/static/zh_Hant.json"
+)
 
 
 class _Headers(dict):
@@ -165,6 +169,103 @@ def test_hans_converts_values_only(tmp_path):
     assert len(opener.requests) == 1
 
 
+def test_nested_document_is_cached_and_readable_at_each_level(tmp_path):
+    document = {"剧情": {"章节": {"原文台词": "繁体译文"}}}
+    opener = _Opener(_Response(json.dumps(document).encode("utf-8")))
+    service = _service(tmp_path, opener)
+
+    assert service.fetch(SOURCE) == document
+    cached = service.fetch(SOURCE)
+    assert cached["剧情"]["章节"]["原文台词"] == "繁体译文"
+    assert len(opener.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"表": {"字段": ["数组不是译文"]}},
+        {"表": {"字段": 42}},
+        {"表": {"字段": True}},
+        {"表": {"字段": None}},
+    ],
+)
+def test_rejects_nested_non_string_leaves(tmp_path, document):
+    payload = json.dumps(document).encode("utf-8")
+    service = _service(tmp_path, _Opener(_Response(payload)))
+
+    with pytest.raises(TranslationSourceError, match="原文到译文的字符串映射"):
+        service.fetch(SOURCE)
+
+
+def test_hans_recursively_converts_nested_values_without_changing_keys(tmp_path):
+    document = {
+        "游戏原文键": {
+            "字段原文": {
+                "台词原文": "瑪姆",
+                "标题原文": "與菲歐娜",
+            }
+        }
+    }
+    calls = []
+
+    def simplify(text):
+        calls.append(text)
+        return text.replace("瑪", "玛").replace("與", "与").replace("歐", "欧")
+
+    service = _service(
+        tmp_path,
+        _Opener(_Response(json.dumps(document).encode("utf-8"))),
+        simplify=simplify,
+    )
+
+    converted = service.fetch(SOURCE, variant="hans")
+    assert converted == {
+        "游戏原文键": {
+            "字段原文": {
+                "台词原文": "玛姆",
+                "标题原文": "与菲欧娜",
+            }
+        }
+    }
+    assert list(converted) == list(document)
+    assert list(converted["游戏原文键"]) == list(document["游戏原文键"])
+    assert list(converted["游戏原文键"]["字段原文"]) == list(
+        document["游戏原文键"]["字段原文"]
+    )
+    assert calls == ["瑪姆", "與菲歐娜"]
+
+
+def test_hans_conversion_cache_hits_and_invalidates_when_source_meta_changes(tmp_path):
+    calls = []
+
+    def simplify(text):
+        calls.append(text)
+        return text.replace("瑪", "玛")
+
+    opener = _Opener(
+        _Response(
+            json.dumps({"日文": "瑪姆"}).encode("utf-8"),
+            headers={"ETag": '"v1"'},
+        )
+    )
+    service = _service(tmp_path, opener, simplify=simplify)
+
+    assert service.fetch(SOURCE, variant="hans") == {"日文": "玛姆"}
+    assert service.fetch(SOURCE, variant="hans") == {"日文": "玛姆"}
+    assert calls == ["瑪姆"]
+    assert len(opener.requests) == 1
+
+    key = hashlib.sha256(SOURCE.encode("utf-8")).hexdigest()
+    meta_path = service._meta_path(key)
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["fetchedAt"] += 1
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    assert service.fetch(SOURCE, variant="hans") == {"日文": "玛姆"}
+    assert calls == ["瑪姆", "瑪姆"]
+    assert len(opener.requests) == 1
+
+
 def test_hans_uses_opencc_when_installed(tmp_path):
     pytest.importorskip("opencc")
     opener = _Opener(_Response(json.dumps({"日文": "瑪姆與菲歐娜"}).encode("utf-8")))
@@ -215,6 +316,29 @@ def test_rejects_untrusted_urls_without_network(tmp_path, url):
 
 def test_validate_source_url_accepts_weblate_download():
     assert validate_source_url(f"  {SOURCE}  ") == SOURCE
+
+
+def test_validate_source_url_accepts_dotabyss_jsdelivr_document():
+    assert validate_source_url(DOTABYSS_SOURCE) == DOTABYSS_SOURCE
+
+
+def test_validate_source_url_rejects_other_jsdelivr_repository_path():
+    with pytest.raises(ValueError, match="路径不在允许范围"):
+        validate_source_url("https://cdn.jsdelivr.net/gh/other/repository/file.json")
+
+
+def test_rejects_redirect_to_unallowed_path_on_allowed_host(tmp_path):
+    service = _service(
+        tmp_path,
+        _Opener(
+            _Response(
+                b"{}",
+                url="https://cdn.jsdelivr.net/gh/other/repository/file.json",
+            )
+        ),
+    )
+    with pytest.raises(TranslationSourceError, match=r"重定向.*路径不在允许范围"):
+        service.fetch(SOURCE)
 
 
 @pytest.mark.parametrize(

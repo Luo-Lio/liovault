@@ -86,6 +86,37 @@ def test_update_proxy_follows_settings(tmp_path, repo_root, monkeypatch):
         launcher.stop()
 
 
+def test_translation_source_uses_update_proxy_opener(tmp_path, repo_root, monkeypatch):
+    """翻译源取回与程序、插件更新共用同一个代理 opener,而非采集直连 opener。"""
+    from core.netproxy import ProxyOpener
+    from host import launcher as launcher_module
+    from host.settings import Settings
+
+    monkeypatch.setattr(launcher_module, "writable_root", lambda: tmp_path / "writable")
+    games_root = tmp_path / "empty-games"
+    games_root.mkdir()
+    launcher = launcher_module.Launcher(
+        tmp_path / "library",
+        repo_root / "viewer",
+        games_root,
+        settings=Settings(proxy_mode="manual", proxy_url="http://127.0.0.1:7890"),
+    )
+    try:
+        opener = launcher._host.translation_source._opener
+        assert isinstance(opener, ProxyOpener)
+        assert opener is launcher._update_opener
+        assert opener is launcher._host.app_update.opener
+        assert launcher._opener is None
+        assert launcher._update_proxy() == "http://127.0.0.1:7890"
+        launcher._settings["current"] = Settings(proxy_mode="off")
+        assert launcher._update_proxy() == ""
+        launcher._settings["current"] = Settings(proxy_mode="auto")
+        monkeypatch.setattr(launcher_module, "system_proxy", lambda: "http://127.0.0.1:1080")
+        assert launcher._update_proxy() == "http://127.0.0.1:1080"
+    finally:
+        launcher.stop()
+
+
 def test_launcher_storage_migration_persists_settings_without_switching_root(
     tmp_path, repo_root, monkeypatch
 ):

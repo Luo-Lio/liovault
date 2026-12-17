@@ -89,6 +89,37 @@ def test_panel_info_contains_runtime_fields_and_manifest_version(panel_host, mon
     assert info["appVersion"] == APP_VERSION
 
 
+def test_panel_firewall_reports_status_and_runs_fix(panel_host, monkeypatch):
+    """防火墙接口:GET 返回状态,POST 触发一次放行并返回结果。"""
+    from host import firewall
+
+    monkeypatch.setattr(
+        firewall,
+        "status",
+        lambda port: {
+            "supported": True,
+            "port": port,
+            "ruleName": f"LioVault LAN {port}",
+            "ruleExists": False,
+            "admin": False,
+        },
+    )
+    info = json.loads(get(panel_host, "/api/panel/firewall").body)
+    assert info["port"] == panel_host.port
+    assert info["ruleExists"] is False
+
+    calls = []
+    monkeypatch.setattr(
+        firewall,
+        "ensure_rule",
+        lambda port: calls.append(port) or {"ok": True, "message": "已放行", "port": port, "ruleExists": True},
+    )
+    response = post(panel_host, "/api/panel/firewall", {})
+    assert response.status == 200
+    assert json.loads(response.body)["ok"] is True
+    assert calls == [panel_host.port]
+
+
 def test_panel_info_counts_unique_recent_lan_clients_and_expires_old_entries(panel_host):
     """局域网客户端按 IP 去重，超过 120 秒后不再计入面板响应。"""
     panel_host.note_client("192.168.1.10")

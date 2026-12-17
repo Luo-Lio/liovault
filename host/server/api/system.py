@@ -28,6 +28,33 @@ def panel_info(ctx: ApiContext) -> ApiResult:
     return ApiResult(200, ctx.panel_info())
 
 
+def firewall(ctx: ApiContext) -> ApiResult:
+    """读取或放行 Windows 防火墙入站规则(只对本机端口)。
+
+    Args:
+        ctx: 请求上下文。
+
+    Returns:
+        ApiResult: 200 与 :func:`host.firewall.status` / :func:`host.firewall.ensure_rule`
+        的结果文档。
+
+    Raises:
+        _ApiError: 方法不允许。
+
+    复杂度:
+        时间 O(netsh 启动 + 可能的用户确认),空间 O(1)。
+    """
+    from host import firewall as firewall_rules
+
+    port = int(getattr(ctx.host, "port", 0) or 0)
+    if ctx.method in ("GET", "HEAD"):
+        return ApiResult(200, firewall_rules.status(port))
+    if ctx.method == "POST":
+        ctx.drain_body()
+        return ApiResult(200, firewall_rules.ensure_rule(port))
+    raise _ApiError(405, "只接受 GET/POST", {"Allow": "GET, POST"})
+
+
 def activate_instance(ctx: ApiContext) -> ApiResult:
     """唤起已运行的单实例窗口。"""
     if ctx.method != "POST":

@@ -56,6 +56,10 @@ class ApiContext:
         """读取并解析 JSON 请求体。"""
         return self._handler._read_api_json()
 
+    def read_empty_json(self) -> None:
+        """读取可选的空对象请求体;空体或 ``{}`` 均接受。"""
+        self._handler._read_api_json_empty()
+
     def drain_body(self) -> None:
         """读掉并丢弃请求体。"""
         self._handler._drain_api_body()

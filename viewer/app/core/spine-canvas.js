@@ -106,7 +106,7 @@ export function pickAnimation(names, prefer = []) {
  *   zoomBy: Function, zoomTo: Function, panBy: Function, resetView: Function,
  *   view: {scale: number, panX: number, panY: number}}} 清理函数、可用动画名与视图控制。
  */
-export function mountSpine({ doc, container, atlasUrl, skelUrl, imageUrls, animation, skin, prefer = [], height = 320, scale = 1, loop = true, paused = false, onComplete = null, fit: fitMode = 'contain', stageWidth = 1280, stageHeight = 720, skipFrameBlend = false }) {
+export function mountSpine({ doc, container, atlasUrl, skelUrl, imageUrls, animation, skin, prefer = [], height = 320, scale = 1, loop = true, paused = false, onComplete = null, fit: fitMode = 'contain', stageWidth = 1280, stageHeight = 720, skipFrameBlend = false, focus = '', bustZoom = 1, bustOffset = 0, bustShift = 0 }) {
   if (!spineReady()) throw new Error('Spine 运行时未加载:先确认对应版本的 vendor 运行时已经引入')
   const spine = globalThis.spine
   const canvas = doc.createElement('canvas')
@@ -145,6 +145,8 @@ export function mountSpine({ doc, container, atlasUrl, skelUrl, imageUrls, anima
   const VIEW_MAX = 6
   const state = { ready: false, animations: [], skins: [] }
   let timeScale = 1
+  // FaceIcon 这类槽位只要上半身:取景模式在装配时定下,不跟用户的缩放/平移叠加。
+  const focusMode = String(focus || '')
 
   /**
    * 把 fit 的基准相机与用户缩放/平移合成为当前相机。
@@ -292,7 +294,51 @@ export function mountSpine({ doc, container, atlasUrl, skelUrl, imageUrls, anima
         animationState.apply(skeleton)
         valid = measure()
       }
-      if (fitMode === 'stage') {
+      if (focusMode === 'bust') {
+        // FaceIcon 只画上半身。立绘骨架的 getBounds 常因缺失骨骼返回 NaN,
+        // 所以有边界时按边界取顶部,没有边界时改用 head/breast 骨骼定位。
+        const findBone = (pattern) => (skeleton.bones || []).find(
+          (item) => pattern.test(String(item?.data?.name ?? '')),
+        ) ?? null
+        const head = findBone(/^head$/iu) ?? findBone(/head/iu)
+        const chest = findBone(/^breast/iu) ?? findBone(/^upbody/iu)
+        let bustHeight = 0
+        let centerX = 0
+        let centerY = 0
+        if (valid) {
+          bustHeight = Math.max(size.y * 0.34, 1)
+          centerX = offset.x + size.x / 2
+          const top = offset.y + size.y
+          const headY = Number(head?.worldY)
+          centerY = (Number.isFinite(headY) ? headY : top) - bustHeight * 0.25
+        } else if (head && Number.isFinite(Number(head.worldY))) {
+          const headY = Number(head.worldY)
+          const chestY = chest && Number.isFinite(Number(chest.worldY)) ? Number(chest.worldY) : headY - 100
+          // 头到颈的距离跟头本身的大小走,不同角色之间比头到胸稳定得多
+          // (本机抽样:头颈 23–29,头胸 99–151)。系数让 1117002 的取景保持不变。
+          const neck = findBone(/^neck$/iu)
+          const neckY = Number(neck?.worldY)
+          bustHeight = neck && Number.isFinite(neckY)
+            ? Math.max(Math.abs(headY - neckY) * 11, 1)
+            : Math.max(Math.abs(headY - chestY) * 3.2, 1)
+          centerX = (Number(head.worldX) + (chest ? Number(chest.worldX) : Number(head.worldX))) / 2
+          // 头放在视口上方约四成处:再往上会把头发和帽子截掉。
+          centerY = headY - bustHeight * 0.12
+        }
+        if (bustHeight > 0) {
+          const zoom = Number(bustZoom)
+          renderer.camera.zoom = (bustHeight / Math.max(viewHeight, 1))
+            / (Number.isFinite(zoom) && zoom > 0 ? Math.min(4, Math.max(0.25, zoom)) : 1)
+          renderer.camera.position.x = centerX
+            + (Number.isFinite(Number(bustShift)) ? Number(bustShift) : 0) * bustHeight
+          renderer.camera.position.y = centerY + (Number.isFinite(Number(bustOffset)) ? Number(bustOffset) : 0) * bustHeight
+        } else {
+          // 骨架与边界都读不出来时按 1:1 处理,不产出 NaN 相机。
+          renderer.camera.zoom = 1 / (ratio * (scale || 1))
+          renderer.camera.position.x = 0
+          renderer.camera.position.y = 0
+        }
+      } else if (fitMode === 'stage') {
         // 舞台坐标是 1280×720,容器通常也是 16:9;按 contain 算,宽高比不同时留边。
         // 不读 bounds:图鉴动画里有引用缺失骨骼的 mesh,getBounds 在它们身上会返回 NaN。
         const stageW = Number.isFinite(stageWidth) && stageWidth > 0 ? stageWidth : 1280
@@ -426,6 +472,13 @@ export function mountSpine({ doc, container, atlasUrl, skelUrl, imageUrls, anima
       if (!bones || !state.skins.includes(name)) return false
       bones.setSkinByName(name)
       bones.setSlotsToSetupPose()
+      // 换皮肤会把姿势打回 setup;重新套一次当前动画,半身像的表情变了但身体不跳。
+      try {
+        animationState?.apply(bones)
+        bones.updateWorldTransform()
+      } catch {
+        // 运行时版本差异读不到动画状态时保留 setup 姿势。
+      }
       return true
     },
     /** @returns {{scale: number, panX: number, panY: number}} 当前用户视图;1 表示整图适配。 */

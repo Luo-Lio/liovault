@@ -34,7 +34,7 @@ def test_extended_path_is_unchanged_on_non_windows(monkeypatch):
 @pytest.mark.skipif(os.name != "nt", reason="Windows extended-length paths are required")
 def test_long_cache_path_writes_and_reads_meta(tmp_path):
     bundle = "/".join(["segment0123456789"] * 14 + ["asset.bundle"])
-    cache_path = tmp_path.joinpath(*bundle.split("/"))
+    cache_path = fetch_module.cache_file(tmp_path, bundle)
     assert len(str(cache_path)) > 260
 
     body = _fake_unityfs(b"long-path")
@@ -59,16 +59,20 @@ def test_check_bundle_ok_truncation_magic():
 
 def test_cache_hit_is_also_validated(tmp_path):
     # 损坏的缓存必须被隔离并重新取包(此处 opener 离线 -> 报网络错)
-    (tmp_path / "deadbeef.bundle").write_bytes(b"corrupt")
+    cached = fetch_module.cache_file(tmp_path, "deadbeef.bundle")
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"corrupt")
     class Boom:
         def open(self, req, timeout=None): raise urllib.error.URLError("offline")
     with pytest.raises(RuntimeError):
         fetch_bundle("https://example.invalid/", "deadbeef.bundle", tmp_path, opener=Boom())
-    assert not (tmp_path / "deadbeef.bundle").exists()
-    assert (tmp_path / "deadbeef.bundle.bad").exists()
+    assert not cached.exists()
+    assert cached.with_name(cached.name + ".bad").exists()
 
 def test_good_cache_hit_is_used_without_network(tmp_path):
-    (tmp_path / "deadbeef.bundle").write_bytes(_fake_unityfs(b"x"))
+    cached = fetch_module.cache_file(tmp_path, "deadbeef.bundle")
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(_fake_unityfs(b"x"))
     class Boom:
         def open(self, req, timeout=None): raise AssertionError("不应联网")
     assert fetch_bundle("https://example.invalid/", "deadbeef.bundle", tmp_path, opener=Boom()).startswith(b"UnityFS\x00")
@@ -143,13 +147,15 @@ def test_client_error_is_not_retried(tmp_path):
 def test_expected_sha256_mismatch_on_cache_hit_isolates_and_refetches(tmp_path):
     # 落实审查意见 A:已知预期哈希时,内容不符的缓存不得被当成对包
     good = _fake_unityfs(b"right")
-    (tmp_path / "deadbeef.bundle").write_bytes(_fake_unityfs(b"wrong"))
+    cached = fetch_module.cache_file(tmp_path, "deadbeef.bundle")
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(_fake_unityfs(b"wrong"))
     class Serves:
         def open(self, req, timeout=None): return _Resp(good)
     got = fetch_bundle("https://example.invalid/", "deadbeef.bundle", tmp_path,
                        opener=Serves(), expected_sha256=hashlib.sha256(good).hexdigest())
     assert got == good
-    assert (tmp_path / "deadbeef.bundle.bad").exists()          # 错包被隔离,未留在缓存里
+    assert cached.with_name(cached.name + ".bad").exists()     # 错包被隔离,未留在缓存里
 
 def test_expected_sha256_mismatch_after_download_raises(tmp_path):
     class Serves:
@@ -157,7 +163,7 @@ def test_expected_sha256_mismatch_after_download_raises(tmp_path):
     with pytest.raises(RuntimeError):
         fetch_bundle("https://example.invalid/", "aaaaaaaa.bundle", tmp_path,
                      opener=Serves(), expected_sha256="0" * 64)
-    assert not (tmp_path / "aaaaaaaa.bundle").exists()      # 错包不得留在缓存里
+    assert not fetch_module.cache_file(tmp_path, "aaaaaaaa.bundle").exists()  # 错包不得留在缓存里
 
 def test_accept_republished_takes_stable_mismatched_content(tmp_path):
     # 官方同名重发:连续两次字节一致且结构完整时接受,而不是一直失败
@@ -213,7 +219,9 @@ def test_accept_republished_confirms_after_retry_budget_spent(tmp_path):
 
 def test_expected_sha256_match_uses_cache_without_network(tmp_path):
     good = _fake_unityfs(b"right")
-    (tmp_path / "deadbeef.bundle").write_bytes(good)
+    cached = fetch_module.cache_file(tmp_path, "deadbeef.bundle")
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(good)
     class Boom:
         def open(self, req, timeout=None): raise AssertionError("不应联网")
     assert fetch_bundle("https://example.invalid/", "deadbeef.bundle", tmp_path,
@@ -335,7 +343,8 @@ def test_old_cache_without_meta_compares_length(tmp_path):
     opener = _HeadAwareOpener(etag="v1")
     first = fetch_bundle("https://cdn.invalid/", "a.bundle", cache, opener=opener, catalog_version="cat-v1")
     # 模拟旧缓存:抹掉 meta,官方重发更大内容(同 ETag 字段缺失的情形)。
-    (cache / "a.bundle.meta").unlink()
+    cached = fetch_module.cache_file(cache, "a.bundle")
+    cached.with_name(cached.name + ".meta").unlink()
     opener.etag = ""  # HEAD 不回 ETag → 退化长度比对
     new_body = _fake_unityfs(b"much-longer-content-here")
     opener.body = new_body
@@ -474,7 +483,9 @@ def test_retry_locked_reraises_after_budget():
 def test_fetch_bundle_retries_locked_cache_file(tmp_path, monkeypatch):
     """缓存文件被短暂占用时,读取重试后仍走命中路径,不重新下载。"""
     body = _fake_unityfs(b"cached")
-    path = pathlib.Path(fetch_module._extended_path(tmp_path / "abcd.bundle"))
+    cached = fetch_module.cache_file(tmp_path, "abcd.bundle")
+    cached.parent.mkdir(parents=True)
+    path = pathlib.Path(fetch_module._extended_path(cached))
     path.write_bytes(body)
     real_read = pathlib.Path.read_bytes
     attempts = []
@@ -497,3 +508,92 @@ def test_fetch_bundle_retries_locked_cache_file(tmp_path, monkeypatch):
     )
     assert got == body
     assert len(attempts) == 2
+
+
+def test_cache_files_are_sharded_by_name_digest(tmp_path):
+    """缓存按包名摘要分片落盘,单个目录不会堆上万条长名文件。"""
+    body = _fake_unityfs(b"ok")
+
+    class Serves:
+        def open(self, req, timeout=None):
+            return _Resp(body)
+
+    fetch_bundle("https://example.invalid/", "abcd.bundle", tmp_path, opener=Serves())
+    cached = fetch_module.cache_file(tmp_path, "abcd.bundle")
+    assert cached.is_file()
+    assert cached.parent != tmp_path
+    assert not (tmp_path / "abcd.bundle").exists()
+
+
+def test_legacy_flat_cache_is_migrated(tmp_path):
+    """旧版平铺缓存读取时就地搬进分片目录,不重新下载。"""
+    body = _fake_unityfs(b"legacy")
+    legacy = tmp_path / "abcd.bundle"
+    legacy.write_bytes(body)
+    legacy.with_name("abcd.bundle.meta").write_text(
+        '{"etag": "", "version": ""}', encoding="utf-8"
+    )
+
+    class NoNetwork:
+        def open(self, req, timeout=None):
+            raise AssertionError("旧缓存迁移后不应联网")
+
+    got = fetch_bundle("https://example.invalid/", "abcd.bundle", tmp_path, opener=NoNetwork())
+    assert got == body
+    cached = fetch_module.cache_file(tmp_path, "abcd.bundle")
+    assert cached.is_file()
+    assert not legacy.exists()
+
+
+def test_retry_locked_does_not_retry_cannot_make():
+    """目录项耗尽(ERROR_CANNOT_MAKE)不是短暂占用,只尝试一次。"""
+    calls = []
+
+    def operation():
+        calls.append(1)
+        raise OSError(0, "cannot make", None, 82)
+
+    with pytest.raises(PermissionError):
+        fetch_module._retry_locked(operation, sleep=lambda seconds: None)
+    assert len(calls) == 1
+
+
+def test_fetch_bundle_explains_full_cache_directory(tmp_path, monkeypatch):
+    """写入遇到 ERROR_CANNOT_MAKE:不重试,错误里带可读提示。"""
+    calls = []
+
+    def refuse(self, data):
+        calls.append(self)
+        raise OSError(0, "cannot make", None, 82)
+
+    monkeypatch.setattr(pathlib.Path, "write_bytes", refuse)
+
+    class Serves:
+        def open(self, req, timeout=None):
+            return _Resp(_fake_unityfs(b"ok"))
+
+    with pytest.raises(PermissionError, match="缓存目录已满"):
+        fetch_bundle("https://example.invalid/", "aaaa1111.bundle", tmp_path, opener=Serves())
+    assert len(calls) == 1
+
+
+def test_quarantine_failure_still_redownloads(tmp_path, monkeypatch):
+    """坏缓存改名失败(如目录项耗尽)时仍继续重下并覆盖,不让任务永远失败。"""
+    cached = fetch_module.cache_file(tmp_path, "abcd.bundle")
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"corrupt")
+
+    def refuse(*args, **kwargs):
+        raise OSError(0, "cannot make", None, 82)
+
+    monkeypatch.setattr(fetch_module.os, "replace", refuse)
+
+    body = _fake_unityfs(b"fresh")
+
+    class Serves:
+        def open(self, req, timeout=None):
+            return _Resp(body)
+
+    got = fetch_bundle("https://example.invalid/", "abcd.bundle", tmp_path, opener=Serves())
+    assert got == body
+    assert cached.read_bytes() == body

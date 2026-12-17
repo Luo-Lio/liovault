@@ -4,9 +4,11 @@
 
 ## 数据源
 
-当前允许的来源只有 `translation.lolida.best`（星騎士翻譯組的繁中项目）。地址必须是 HTTPS、不带用户名密码、使用默认端口，路径以 `/download/` 开头。新增来源时把主机加入 `host/translation_source.py` 的 `ALLOWED_HOSTS`，不要在请求里放开任意 URL。
+允许的来源按「主机 + 路径前缀」成对限定：`translation.lolida.best` 的 `/download/`（星騎士翻譯組繁中项目），以及 `cdn.jsdelivr.net` 的 `/gh/liuyuns2/Dot-abyess-Lienchu-version@main/dotabyss-translation-client-version-s88037zz/`（DOTABYSS 汉化文件）。地址必须是 HTTPS、不带用户名密码、使用默认端口且不带片段；同一主机可配置多个前缀，但只允许匹配的路径。重定向后的最终地址也执行相同校验。
 
 译文仅供非商业使用，界面与文档保留来源与翻译组署名。
+
+取回请求与程序更新、插件更新共用「更新代理」设置（`auto` 读系统代理、`manual` 用填写的地址、`off` 直连）；国内访问翻译源可能不稳定，必要时在设置里配置代理。
 
 ## 接口
 
@@ -16,16 +18,16 @@ GET /api/translations/fetch?url=<源地址>&refresh=1
 GET /api/translations/fetch?url=<源地址>&variant=hans
 ```
 
-成功返回源站的 JSON 对象（原文到译文的字符串映射），响应头带 `Cache-Control: no-store`，缓存在服务端。`refresh=1` 跳过有效期，但仍发条件请求。`variant` 取 `hant`（缺省，原样）或 `hans`（简体），其它值返回 400。简体转换用 OpenCC 的 `tw2s` 配置，只转换译文值，原文键保持不动；依赖 `opencc-python-reimplemented`，在 `requirements-optional.txt` 里，缺失时返回 502 并说明原因。错误码：
+成功返回源站 JSON 对象，响应头带 `Cache-Control: no-store`，源内容缓存在服务端。文档顶层必须是对象；对象值可以递归为对象或字符串，所有叶子必须是字符串，表示原文到译文的映射。数组、数字、布尔值和 null 均拒绝。平表仍按原有的字符串映射形式工作。`refresh=1` 跳过有效期，但仍发条件请求。`variant` 取 `hant`（缺省，原样）或 `hans`（简体），其它值返回 400。简体转换用 OpenCC 的 `tw2s` 配置，只转换字符串叶子，原文键与对象结构保持不动；依赖 `opencc-python-reimplemented`，在 `requirements-optional.txt` 里，缺失时返回 502 并说明原因。错误码：
 
 | 状态 | 含义 |
 | --- | --- |
 | 400 | 缺少 `url`，地址不在白名单、协议或路径不合法，或 `variant` 不认识 |
 | 405 | 不是 GET/HEAD |
-| 502 | 上游网络失败、非 JSON 对象、超过大小上限、重定向到非白名单地址，或缺少简体转换依赖 |
+| 502 | 上游网络失败、不是原文到译文的字符串映射、超过大小上限、重定向到非白名单地址，或缺少简体转换依赖 |
 | 503 | 本实例未装配翻译源 |
 
-该接口只对本机开放，不加入 `REMOTE_API_PATHS`；局域网设备继续只能观看已有资源。
+该接口对已认证的局域网设备开放：`GET`/`HEAD` 已加入 `REMOTE_API_PATHS`，手机浏览器登录后可以用同一套汉化开关。它仍然只允许白名单来源，未认证请求照常 401。
 
 ## 缓存
 
@@ -36,7 +38,7 @@ GET /api/translations/fetch?url=<源地址>&variant=hans
 <摘要>.meta.json  url、fetchedAt、ETag、Last-Modified
 ```
 
-TTL 为 24 小时，只用于触发后台校验。只要本地已有缓存，播放取词就立即返回缓存内容，不等待网络；缓存过期后在后台带 `If-None-Match` / `If-Modified-Since` 条件请求更新。同一源同时只运行一个后台校验，304 只刷新时间戳并沿用旧译文；后台请求失败会静默保留旧缓存。手动 `refresh=1` 仍同步强制请求，失败会返回错误；没有缓存时也必须同步取回。单份响应上限 16 MiB。
+TTL 为 24 小时，只用于触发后台校验。只要本地已有缓存，播放取词就立即返回缓存内容，不等待网络；缓存过期后在后台带 `If-None-Match` / `If-Modified-Since` 条件请求更新。同一源同时只运行一个后台校验，304 只刷新时间戳并沿用旧译文；后台请求失败会静默保留旧缓存。手动 `refresh=1` 仍同步强制请求，失败会返回错误；没有缓存时也必须同步取回。单份响应上限保持 16 MiB。`hans` 的转换结果另有进程内线程安全缓存，键为源 URL 的 SHA-256 与变体；命中时会核对磁盘缓存元数据的 `fetchedAt` 和 `etag`。源缓存写入或校验时间变化后，旧转换结果失效并重新转换。简体结果不落盘；`hant` 仍直接返回源文档，不经过转换缓存。
 
 ## 插件负责的部分
 

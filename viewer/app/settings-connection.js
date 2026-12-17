@@ -1,7 +1,7 @@
 import {
-  createPairing, fetchAuthStatus, fetchDevices, fetchPairing, fetchPanelInfo, fetchSettings,
-  logoutSession, MIN_PASSWORD_LENGTH, revokeDevice, saveLanEnabled, saveProxySettings,
-  setAccessPassword,
+  allowFirewallPort, createPairing, fetchAuthStatus, fetchDevices, fetchFirewallStatus,
+  fetchPairing, fetchPanelInfo, fetchSettings, logoutSession, MIN_PASSWORD_LENGTH,
+  revokeDevice, saveLanEnabled, saveProxySettings, setAccessPassword,
 } from "./core/panel.js"
 
 const TIME_FORMAT = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" })
@@ -126,6 +126,8 @@ export function createConnectionSettings(options = {}) {
   const el = {
     lanSwitch: byId("settingsLanSwitch"),
     lanStatus: byId("settingsLanStatus"),
+    firewallStatus: byId("settingsFirewallStatus"),
+    firewallFix: byId("settingsFirewallFix"),
     port: byId("settingsPort"),
     bind: byId("settingsBind"),
     address: byId("settingsAddress"),
@@ -175,7 +177,9 @@ export function createConnectionSettings(options = {}) {
   let savedProxyUrl = ""
   const busy = {
     lan: false, password: false, pairing: false, devices: false, logout: false, proxy: false,
+    firewall: false,
   }
+  let firewallState = null
 
   /**
    * 配对提示：优先给出手机能直接打开的 /login 地址。
@@ -438,6 +442,73 @@ export function createConnectionSettings(options = {}) {
       fragment.appendChild(row)
     }
     el.deviceList.appendChild(fragment)
+  }
+
+  /**
+   * 渲染防火墙状态与放行按钮。
+   * @returns {void}
+   */
+  function renderFirewall() {
+    const state = firewallState
+    if (!state) {
+      setNote(el.firewallStatus, "正在检查防火墙…", "")
+      if (el.firewallFix) el.firewallFix.disabled = true
+      return
+    }
+    if (!state.supported) {
+      setNote(el.firewallStatus, "非 Windows 系统，不需要放行防火墙。", "")
+      if (el.firewallFix) el.firewallFix.disabled = true
+      return
+    }
+    if (state.ruleExists) {
+      setNote(el.firewallStatus, "已放行端口 " + state.port + "。", "ok")
+      if (el.firewallFix) el.firewallFix.disabled = true
+      return
+    }
+    setNote(
+      el.firewallStatus,
+      "端口 " + state.port + " 未放行，手机可能连不上。放行需要一次管理员授权。",
+      "error",
+    )
+    if (el.firewallFix) el.firewallFix.disabled = false
+  }
+
+  /**
+   * 读取防火墙状态；失败只写状态，不影响连接面板其它内容。
+   * @returns {Promise<void>} 完成后重画。
+   */
+  async function loadFirewall() {
+    try {
+      firewallState = await fetchFirewallStatus()
+    } catch (error) {
+      firewallState = null
+      setNote(el.firewallStatus, readableError(error, "防火墙状态读取失败"), "error")
+      if (el.firewallFix) el.firewallFix.disabled = true
+      return
+    }
+    renderFirewall()
+  }
+
+  if (el.firewallFix) {
+    el.firewallFix.addEventListener("click", async () => {
+      if (busy.firewall) return
+      busy.firewall = true
+      el.firewallFix.disabled = true
+      const label = el.firewallFix.textContent
+      el.firewallFix.textContent = "等待授权…"
+      setNote(el.firewallStatus, "如弹出管理员授权，请点「是」。", "")
+      try {
+        const result = await allowFirewallPort()
+        firewallState = result
+        toast(result.ok ? "防火墙已放行" : (result.message || "放行未生效"))
+      } catch (error) {
+        setNote(el.firewallStatus, readableError(error, "防火墙放行失败"), "error")
+      } finally {
+        busy.firewall = false
+        el.firewallFix.textContent = label
+        if (firewallState) renderFirewall()
+      }
+    })
   }
 
   /**
@@ -751,8 +822,8 @@ export function createConnectionSettings(options = {}) {
       try {
         renderProxy(await saveProxySettings(mode, url))
         setNote(el.proxyStatus, mode === "off"
-          ? "已保存：更新与插件下载不使用代理。"
-          : "已保存：更新与插件下载立即使用新的代理设置。", "ok")
+          ? "已保存：更新、插件下载与汉化词表不使用代理。"
+          : "已保存：更新、插件下载与汉化词表立即使用新的代理设置。", "ok")
       } catch (error) {
         setNote(el.proxyStatus, readableError(error, "代理设置保存失败"), "error")
       } finally {
@@ -770,7 +841,7 @@ export function createConnectionSettings(options = {}) {
    * @returns {Promise<void>} 三块读取都结束后完成。
    */
   async function refresh() {
-    await Promise.all([loadInfo(), loadAuth(), loadProxy()])
+    await Promise.all([loadInfo(), loadAuth(), loadProxy(), loadFirewall()])
   }
 
   return { refresh }

@@ -93,6 +93,10 @@ REMOTE_API_PATHS = frozenset({
     ("/api/auth/login", "POST"),
     ("/api/auth/logout", "POST"),
     ("/api/auth/pairing/redeem", "POST"),
+    # 汉化是观看侧的内容偏好:译文经本机服务从白名单来源取回,
+    # 已认证的局域网设备(手机浏览器、APK)也应能使用。
+    ("/api/translations/fetch", "GET"),
+    ("/api/translations/fetch", "HEAD"),
 })
 
 #: 允许的 ``Host`` 主机名(端口不参与判定):只服务本机回环,防 DNS rebinding。

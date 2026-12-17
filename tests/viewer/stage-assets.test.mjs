@@ -213,6 +213,18 @@ test('单位提示:当前单位没有立绘时不跨单位顶替', () => {
   assert.equal(resolver.characterOf('ジュリエッテ-水着'), null)
 })
 
+test('名字条显示名:去掉已确认的服装后缀,不误伤带连字符的真名', () => {
+  const m1 = portrait('1117002', 'm1')
+  const roles = [role('1117002', 'm1', m1)]
+  const index = { entries: [m1.skel, m1.atlas, m1.textures[0]] }
+  const aliases = new Map([['1117002', 'エンジュ']])
+  const resolver = assetResolver(index, '/lib/', { chara: { roles } }, new Map(), undefined, aliases)
+
+  assert.equal(resolver.displayNameOf('エンジュ-水着'), 'エンジュ')
+  assert.equal(resolver.displayNameOf('XELOS-1'), 'XELOS-1')
+  assert.equal(resolver.displayNameOf(''), '')
+})
+
 test('官方名表:按表里的单位号与变体取骨架,覆盖多单位后缀猜测', () => {
   const first = portrait('1001001', 'm1')
   const second = portrait('1001002', 'm1')

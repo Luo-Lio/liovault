@@ -336,6 +336,104 @@ def test_download_progress_reports_real_bytes_and_total(tmp_path):
     assert event.bytes_total is None
 
 
+def test_cancel_does_not_wait_for_stuck_fetch(tmp_path):
+    """在途取包卡住时取消要立即抛 Cancelled，不等请求超时，也不阻塞后续任务。"""
+    from collector.pipeline import Cancelled
+    from core.library.locks import game_collection_lock
+
+    started = threading.Event()
+    release = threading.Event()
+    cancelled = threading.Event()
+
+    class _StuckModule(_Module):
+        def fetch_bundle(self, ref, *, cache_dir, source, opener):
+            name = str(ref["name"] if isinstance(ref, dict) else ref.name)
+            started.set()
+            release.wait(30)
+            return ("bundle-" + name).encode("utf-8")
+
+    library = tmp_path / "library"
+    library.mkdir()
+    index_path = _index(tmp_path / "download.json", _ENTRIES[:2])
+    outcome: dict = {}
+
+    def run():
+        try:
+            collect(
+                library, "tskx", Scope(), "https://example.invalid/",
+                library / "cache", index_path, module=_StuckModule(), prune_keep=0,
+                download_workers=2, should_cancel=cancelled.is_set,
+            )
+        except BaseException as exc:
+            outcome["error"] = exc
+        else:
+            outcome["error"] = None
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert started.wait(5)
+    cancelled.set()
+    try:
+        worker.join(timeout=2)
+        assert not worker.is_alive(), "取消仍被卡住的下载线程拖住"
+        assert isinstance(outcome["error"], Cancelled)
+        # 取消后采集锁已释放，下一个任务或 Repair 不必等原来的请求超时。
+        with game_collection_lock(library, "tskx"):
+            pass
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize(
+    ("stream_bundles", "workers"),
+    [(False, 4), (True, 1), (False, 1)],
+)
+def test_cancel_does_not_wait_for_stuck_fetch_in_every_mode(
+    tmp_path, stream_bundles, workers
+):
+    """非流式并发与串行取包同样用守护池,取消不等卡住的请求。"""
+    from collector.pipeline import Cancelled, _download_bundles
+    from core.library.schema import SourceRef
+
+    started = threading.Event()
+    release = threading.Event()
+    cancelled = threading.Event()
+
+    class _StuckModule(_Module):
+        def fetch_bundle(self, ref, *, cache_dir, source, opener):
+            name = str(ref["name"] if isinstance(ref, dict) else ref.name)
+            started.set()
+            release.wait(30)
+            return ("bundle-" + name).encode("utf-8")
+
+    driver_error: dict = {}
+
+    def call():
+        try:
+            _download_bundles(
+                {"stuck": {"name": "stuck"}, "other": {"name": "other"}},
+                _StuckModule(), "https://example.invalid/", tmp_path / "cache", None,
+                SourceRef("v1", "h"), stream_bundles=stream_bundles,
+                download_workers=workers, should_cancel=cancelled.is_set,
+                on_bundle=(lambda name, raw: None) if stream_bundles else None,
+            )
+        except BaseException as exc:
+            driver_error["error"] = exc
+        else:
+            driver_error["error"] = None
+
+    driver = threading.Thread(target=call, daemon=True)
+    driver.start()
+    assert started.wait(5)
+    cancelled.set()
+    try:
+        driver.join(timeout=2)
+        assert not driver.is_alive()
+        assert isinstance(driver_error["error"], Cancelled)
+    finally:
+        release.set()
+
+
 def test_update_artifacts_and_summary_are_published_with_the_generation(tmp_path):
     """模块更新产物进入新索引，终态最后一条进度保留本次更新摘要。"""
     class _UpdateModule(_Module):
