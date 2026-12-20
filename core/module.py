@@ -109,6 +109,7 @@ OPTIONAL_CALLABLES = frozenset({
     "import_select",
     "import_derive",
     "import_local_docs",
+    "import_infer_entries",
     "expand_story_selection",
     "filter_delete_artifacts",
     "filter_delete_overlay",

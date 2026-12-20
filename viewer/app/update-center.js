@@ -18,7 +18,7 @@ const INSTALL_POLL_MS = 2000
 // 低于这个值会在正常安装还没结束时误报超时。
 const INSTALL_WAIT_MS = 420000
 const INSTALL_SETTLE_MS = 4000
-const INSTALL_TIMEOUT_TEXT = "等待服务重启超时，请刷新页面确认版本。"
+const INSTALL_TIMEOUT_TEXT = "等待服务重启超时，请重新打开程序查看安装结果。"
 const STARTUP_POLL_MS = 2000
 const STARTUP_POLL_LIMIT = 30
 const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {

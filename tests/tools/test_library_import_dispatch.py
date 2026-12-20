@@ -195,6 +195,44 @@ def _index_keys(library: Path) -> list[str]:
     return [item["key"] for item in index["entries"]]
 
 
+def _index_entries(library: Path) -> dict[str, dict[str, Any]]:
+    """读取当前激活索引,按 key 返回条目。"""
+    manifest = read_manifest(library)
+    assert manifest is not None
+    index = json.loads(
+        active_index_path(library, "demo", manifest=manifest).read_text(encoding="utf-8")
+    )
+    return {item["key"]: item for item in index["entries"]}
+
+
+def _package_overlay(
+    package: Path, entries: list[dict[str, Any]], generation: str = "g0001"
+) -> None:
+    """在资源包里写一份增量观看清单。"""
+    _json(
+        package / "derived" / "view" / "overlay.json",
+        {
+            "schema": 1,
+            "game": "demo",
+            "generation": generation,
+            "entries": entries,
+        },
+    )
+
+
+def _overlay_entry(
+    key: str, relative: str, *, role: str = "text", tags: list[str] | None = None
+) -> dict[str, Any]:
+    """构造一条只有路径与角色的增量条目(与按需下载写出的形状一致)。"""
+    return {
+        "key": key,
+        "kind": "voice",
+        "group": "hello",
+        "tags": tags or [],
+        "files": [{"role": role, "path": relative}],
+    }
+
+
 def _payload(package: Path) -> dict[str, Any]:
     """构造最小的导入任务 payload。"""
     return {
@@ -208,6 +246,49 @@ def _payload(package: Path) -> dict[str, Any]:
         },
         "delete_package": False,
     }
+
+
+class _InferModule(_FakeModule):
+    """额外提供无索引包的文件推断能力。"""
+
+    def import_infer_entries(
+        self, reader: Any, files: list[dict[str, Any]], local_index: Any, local_docs: Any
+    ) -> tuple[list[Any], list[str]]:
+        """把音频文件收成一条推断条目,其余文件跳过并记警告。"""
+        from core.library.schema import IndexEntry, LibraryFile
+
+        entries = []
+        warnings = []
+        for item in files:
+            if not item["path"].endswith(".m4a"):
+                warnings.append(f"无法推断: {item['path']}")
+                continue
+            entries.append(IndexEntry(
+                key=f"Inferred/{item['path']}",
+                kind="voice",
+                group="inferred",
+                tags=[],
+                files=[LibraryFile(item["path"], "audio", item["bytes"], item["sha256"])],
+                source_bundles=[],
+                depends_on=[],
+                complete=True,
+                ext={},
+            ))
+        return entries, warnings
+
+
+def _bare_package(root: Path, files: dict[str, bytes]) -> Path:
+    """构造没有代际索引、只有资源文件与目录文档的资源包。"""
+    package = root / "bare"
+    for relative, content in files.items():
+        target = package.joinpath(*relative.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    _json(
+        package / "derived" / "catalog.json",
+        {"schema": 1, "game": "demo", "generation": "g0001", "source": SOURCE, "characters": []},
+    )
+    return package
 
 
 def test_scan_uses_module_import_profile_and_scan_capability(tmp_path):
@@ -338,4 +419,162 @@ def test_import_reports_missing_capability(tmp_path):
             library_root=tmp_path / "library",
             payload=_payload(package),
             module=_NoLoadModule(),
+        )
+
+
+def test_import_carries_package_view_overlay_entries(tmp_path):
+    """按需下载的增量条目随包导入,文件记录按包内实际内容补齐。"""
+    package, _entry = _package(tmp_path)
+    content = b"voice bytes"
+    target = package / "assets" / "voice.txt"
+    target.write_bytes(content)
+    _package_overlay(package, [_overlay_entry("Assets/voice.txt", "assets/voice.txt")])
+    library = tmp_path / "library"
+
+    run_import_task(
+        library_root=library, payload=_payload(package), module=_FakeModule()
+    )
+
+    entries = _index_entries(library)
+    assert "Assets/voice.txt" in entries
+    files = entries["Assets/voice.txt"]["files"]
+    assert files[0]["path"] == "assets/voice.txt"
+    assert files[0]["bytes"] == len(content)
+    assert files[0]["sha256"] == hashlib.sha256(content).hexdigest()
+    assert (library / "demo" / "assets" / "voice.txt").read_bytes() == content
+
+
+def test_import_overlay_merges_files_for_same_key(tmp_path):
+    """增量条目与索引同 key 时保留索引记录并追加新文件。"""
+    package, _entry = _package(tmp_path)
+    extra = b"extra bytes"
+    (package / "assets" / "extra.txt").write_bytes(extra)
+    _package_overlay(
+        package,
+        [_overlay_entry("Assets/hello.txt", "assets/extra.txt")],
+    )
+    library = tmp_path / "library"
+
+    run_import_task(
+        library_root=library, payload=_payload(package), module=_FakeModule()
+    )
+
+    files = _index_entries(library)["Assets/hello.txt"]["files"]
+    assert [item["path"] for item in files] == ["assets/hello.txt", "assets/extra.txt"]
+
+
+def test_import_overlay_skips_missing_file_with_warning(tmp_path):
+    """增量条目引用的文件不在包里时跳过该条,导入继续。"""
+    package, _entry = _package(tmp_path)
+    _package_overlay(package, [_overlay_entry("Assets/gone.txt", "assets/gone.txt")])
+    messages = []
+
+    run_import_task(
+        library_root=tmp_path / "library",
+        payload=_payload(package),
+        module=_FakeModule(),
+        on_progress=messages.append,
+    )
+
+    assert "Assets/gone.txt" not in _index_keys(tmp_path / "library")
+    assert any("增量条目文件不在包内" in (event.message or "") for event in messages)
+
+
+def test_import_overlay_generation_mismatch_still_imports(tmp_path):
+    """增量清单代际与包索引不一致时只警告,条目照常导入。"""
+    package, _entry = _package(tmp_path)
+    (package / "assets" / "voice.txt").write_bytes(b"v")
+    _package_overlay(
+        package,
+        [_overlay_entry("Assets/voice.txt", "assets/voice.txt")],
+        generation="g0009",
+    )
+    messages = []
+
+    run_import_task(
+        library_root=tmp_path / "library",
+        payload=_payload(package),
+        module=_FakeModule(),
+        on_progress=messages.append,
+    )
+
+    assert "Assets/voice.txt" in _index_keys(tmp_path / "library")
+    assert any("代际 g0009" in (event.message or "") for event in messages)
+
+
+def test_scan_counts_package_view_overlay_entries(tmp_path):
+    """扫描把增量条目算进条目数,导入向导才能选中它们。"""
+    package, _entry = _package(tmp_path)
+    (package / "assets" / "voice.txt").write_bytes(b"v")
+    _package_overlay(package, [_overlay_entry("Assets/voice.txt", "assets/voice.txt")])
+
+    document = scan_package(
+        tmp_path / "library", "demo", str(package), module=_FakeModule()
+    )
+
+    assert document["entryCount"] == 2
+
+
+def test_import_indexless_package_recovers_files_from_local_index(tmp_path):
+    """无索引旧包按本机索引的文件表还原条目并发布新代际。"""
+    package, _entry = _package(tmp_path)
+    library = tmp_path / "library"
+    first = run_import_task(
+        library_root=library, payload=_payload(package), module=_FakeModule()
+    )
+    bare = _bare_package(tmp_path, {"assets/hello.txt": b"hello"})
+
+    second = run_import_task(
+        library_root=library, payload=_payload(bare), module=_FakeModule()
+    )
+
+    assert second != first
+    entries = _index_entries(library)
+    assert entries["Assets/hello.txt"]["files"][0]["path"] == "assets/hello.txt"
+    assert entries["Assets/hello.txt"]["files"][0]["bytes"] == len(b"hello")
+
+
+def test_import_indexless_package_uses_plugin_inference(tmp_path):
+    """无法归属的文件交给插件的文件推断能力。"""
+    package, _entry = _package(tmp_path)
+    library = tmp_path / "library"
+    run_import_task(library_root=library, payload=_payload(package), module=_FakeModule())
+    bare = _bare_package(tmp_path, {"assets/voice/x.m4a": b"abc"})
+
+    run_import_task(library_root=library, payload=_payload(bare), module=_InferModule())
+
+    entries = _index_entries(library)
+    assert "Inferred/assets/voice/x.m4a" in entries
+    assert entries["Inferred/assets/voice/x.m4a"]["files"][0]["sha256"] == hashlib.sha256(b"abc").hexdigest()
+
+
+def test_import_indexless_package_reports_unmatched_without_inference(tmp_path):
+    """插件没有推断能力时,无法归属的文件只记警告,其余照常导入。"""
+    package, _entry = _package(tmp_path)
+    library = tmp_path / "library"
+    run_import_task(library_root=library, payload=_payload(package), module=_FakeModule())
+    bare = _bare_package(
+        tmp_path,
+        {"assets/hello.txt": b"hello", "assets/unknown/aa/odd.bin": b"??"},
+    )
+    messages = []
+
+    run_import_task(
+        library_root=library,
+        payload=_payload(bare),
+        module=_FakeModule(),
+        on_progress=messages.append,
+    )
+
+    assert "Assets/hello.txt" in _index_keys(library)
+    assert any("个文件无法归属到条目" in (event.message or "") for event in messages)
+
+
+def test_import_indexless_package_requires_local_generation(tmp_path):
+    """空库没有来源身份,无索引包不能导入。"""
+    bare = _bare_package(tmp_path, {"assets/hello.txt": b"hello"})
+
+    with pytest.raises(PackageError, match="无法确定来源身份"):
+        run_import_task(
+            library_root=tmp_path / "library", payload=_payload(bare), module=_FakeModule()
         )

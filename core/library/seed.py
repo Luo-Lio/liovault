@@ -145,6 +145,13 @@ def _generation(value: Any) -> str:
     return text
 
 
+def _generation_number(value: str) -> int | None:
+    """取代际 id 的数字部分；旧布局或非法 id 返回 ``None``。"""
+    if value.startswith("g") and value[1:].isdigit():
+        return int(value[1:])
+    return None
+
+
 def _source(value: Any) -> SourceRef:
     """校验快照的源身份。"""
     if not isinstance(value, Mapping):
@@ -499,10 +506,10 @@ def publish_seed(
 ) -> SeedResult:
     """把一个插件快照发布成当前游戏的元数据代际。
 
-    只有该游戏在 ``manifest.json`` 里还没有指针时才发布；已有真实代际或
-    其它快照时原样保留，避免覆盖用户已下载的资源。发布成功后清单条目带
-    ``metadata=true``、``complete=false``，应用列表与更新中心据此区分
-    「有目录」与「素材已下载」。
+    已有真实代际时绝不覆盖。已有元数据快照时按代际新旧比较：自带快照的
+    代际数字更大才替换，本地快照更新时原样保留；代际相同时按 ``seed.json``
+    摘要判断是否需要重发修正内容。发布成功后清单条目带 ``metadata=true``、
+    ``complete=false``，应用列表与更新中心据此区分「有目录」与「素材已下载」。
 
     Args:
         library_root: 库根目录。
@@ -540,13 +547,19 @@ def publish_seed(
         existing = None
         if current is not None:
             existing = next((entry for entry in current.games if entry.id == game), None)
-        # 已有真实代际时绝不覆盖。只有「当前激活代际就是这个元数据快照」时才允许
-        # 重发：插件升级可能带来修正后的目录，而空库里的快照还没有用户素材。
-        refresh = bool(
-            existing is not None
-            and existing.metadata is True
-            and existing.generation == generation
-        )
+        # 已有真实代际时绝不覆盖。元数据快照之间按代际新旧比较：插件升级带来
+        # 的新快照可以刷新旧快照，本地更新的快照保持原样；代际相同时按 seed.json
+        # 摘要判断是否需要重发修正内容。
+        refresh = False
+        if existing is not None and existing.metadata is True:
+            local_number = _generation_number(existing.generation)
+            seed_number = _generation_number(generation)
+            if existing.generation == generation or (
+                local_number is not None
+                and seed_number is not None
+                and seed_number > local_number
+            ):
+                refresh = True
         digest = hashlib.sha256((seeds / SEED_META).read_bytes()).hexdigest()
         if existing is not None and not refresh:
             return SeedResult(

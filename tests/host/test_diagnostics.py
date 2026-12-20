@@ -4,6 +4,7 @@ import json
 import zipfile
 from datetime import datetime, timezone
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 
@@ -112,11 +113,70 @@ def test_build_diagnostics_zip_contains_three_entries_without_writing(tmp_path):
                 "generation": "g0001",
                 "entryCount": 7,
                 "complete": True,
+                "metadata": False,
+                "sourceAssetVersion": "v1",
+                "index": "",
+                "indexPresent": False,
             }],
         }
         assert bundle.read("logs/liovault.log").decode("utf-8") == "service started\n"
         assert bundle.read("README.txt")
     assert set(tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_build_diagnostics_library_row_reports_metadata_and_index_state(tmp_path, present):
+    """目录快照标记与索引文件是否在盘上直接进诊断,便于区分「有目录」与「缺文件」。"""
+    library = tmp_path / "library"
+    index_dir = library / "tskx" / "index"
+    index_dir.mkdir(parents=True)
+    if present:
+        (index_dir / "g0007.json").write_text("{}", encoding="utf-8")
+    (library / "manifest.json").write_text(
+        json.dumps({
+            "schema": 1,
+            "tool_version": "4.5.6",
+            "generated_at": "2026-11-09T00:00:00Z",
+            "games": [{
+                "id": "tskx",
+                "generation": "g0007",
+                "path": "tskx",
+                "source_asset_version": "v7",
+                "entry_count": 5,
+                "complete": False,
+                "index": "tskx/index/g0007.json",
+                "metadata": True,
+            }],
+        }),
+        encoding="utf-8",
+    )
+
+    row = build_diagnostics(library)["library"]["games"][0]
+
+    assert row["metadata"] is True
+    assert row["sourceAssetVersion"] == "v7"
+    assert row["index"] == "tskx/index/g0007.json"
+    assert row["indexPresent"] is present
+
+
+def test_build_diagnostics_includes_sanitized_update_snapshot(tmp_path):
+    """更新状态与上次结果随诊断导出,路径与凭据按同一规则脱敏。"""
+    home = str(Path.home())
+    update = {
+        "state": {"backup": {"path": home + r"\app.backup"}},
+        "result": {"ok": False, "message": "备份失败 password=hunter2"},
+    }
+
+    diagnostics = build_diagnostics(tmp_path, update=update)
+
+    assert diagnostics["update"]["result"]["ok"] is False
+    assert diagnostics["update"]["state"]["backup"]["path"].startswith("%USERPROFILE%")
+    assert diagnostics["update"]["result"]["message"] == "备份失败 password=[redacted]"
+
+
+def test_build_diagnostics_update_defaults_to_empty_mapping(tmp_path):
+    """没有更新快照时仍保留 update 字段,方便诊断包固定结构。"""
+    assert build_diagnostics(tmp_path)["update"] == {}
 
 
 @pytest.mark.parametrize("count,expected", [(0, 0), (49, 49), (50, 50), (51, 50)])

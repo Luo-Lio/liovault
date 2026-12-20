@@ -116,6 +116,30 @@ def test_status_disabled_without_repo(tmp_path):
     assert status["currentVersion"] == "0.1.0"
 
 
+def test_diagnostics_doc_reads_state_and_result(tmp_path):
+    """诊断快照带出更新状态与上次结果,文件缺失时为 None。"""
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "install",
+        kind="source",
+        version="0.1.0",
+        repo="",
+    )
+    assert service.diagnostics_doc() == {"state": None, "result": None}
+    service.state_path.parent.mkdir(parents=True, exist_ok=True)
+    service.state_path.write_text(
+        json.dumps({"backup": {"path": "X"}}), encoding="utf-8"
+    )
+    service.result_path.write_text(
+        json.dumps({"ok": False, "message": "失败"}), encoding="utf-8"
+    )
+
+    doc = service.diagnostics_doc()
+
+    assert doc["state"] == {"backup": {"path": "X"}}
+    assert doc["result"] == {"ok": False, "message": "失败"}
+
+
 def test_repo_defaults_to_build_identity(tmp_path):
     """未显式注入时，更新源来自 core.identity.REPOSITORY。"""
     service = AppUpdateService(
@@ -677,3 +701,111 @@ def test_install_exposes_install_started_at(tmp_path):
 
     assert status["state"] == "installing"
     assert status["installStartedAt"]
+
+
+def test_helper_root_leaves_install_directory_in_portable_mode(tmp_path, monkeypatch):
+    """便携模式数据根在安装目录内时，助手改放系统临时目录，不能留在待替换目录里。"""
+    app_dir = tmp_path / "liovault"
+    app_dir.mkdir()
+    (app_dir / "portable.txt").write_text("", encoding="utf-8")
+    external_temp = tmp_path / "system-temp"
+    external_temp.mkdir()
+    monkeypatch.setattr("host.app_update.tempfile.gettempdir", lambda: str(external_temp))
+    monkeypatch.setattr(app_version, "frozen_layout", lambda: "onefile")
+    service = AppUpdateService(
+        data_root=app_dir,
+        install_root=app_dir,
+        kind="frozen",
+        version="0.7.26",
+        target_path=app_dir / "dsv.exe",
+        repo="",
+    )
+
+    root = service._helper_root()
+    assert root.parent.resolve() == external_temp.resolve()
+    assert not root.resolve().is_relative_to(app_dir.resolve())
+    helper = service._prepare_helper_exe()
+    assert helper.is_file()
+    assert not helper.resolve().is_relative_to(app_dir.resolve())
+
+
+def test_helper_root_keeps_data_directory_helpers_when_outside_install(tmp_path):
+    """常规安装的数据目录在安装目录之外时，助手位置保持 data/updates/helpers。"""
+    service = AppUpdateService(
+        data_root=tmp_path / "data",
+        install_root=tmp_path / "app",
+        kind="frozen",
+        version="0.7.26",
+        target_path=tmp_path / "app" / "dsv.exe",
+        repo="",
+    )
+    assert service._helper_root() == service.helpers_root
+
+
+def test_outside_install_cwd_skips_portable_data_root_inside_install(tmp_path, monkeypatch):
+    """便携模式的数据根就是安装目录时，助手工作目录改选安装目录外的目录。"""
+    app_dir = tmp_path / "liovault"
+    app_dir.mkdir()
+    external_temp = tmp_path / "system-temp"
+    external_temp.mkdir()
+    monkeypatch.setattr("host.app_update.tempfile.gettempdir", lambda: str(external_temp))
+    service = AppUpdateService(
+        data_root=app_dir,
+        install_root=app_dir,
+        kind="frozen",
+        version="0.7.26",
+        target_path=app_dir / "dsv.exe",
+        repo="",
+    )
+    monkeypatch.chdir(app_dir)
+
+    cwd = service._outside_install_cwd()
+
+    assert cwd.resolve() == external_temp.resolve()
+    assert not cwd.resolve().is_relative_to(app_dir.resolve())
+
+
+def test_portable_onedir_install_uses_external_helper_and_cwd(tmp_path, monkeypatch):
+    """便携文件夹版安装交给安装目录外的助手与工作目录，目标仍是程序目录备份。"""
+    app_dir = tmp_path / "liovault"
+    app_dir.mkdir()
+    exe = app_dir / "dsv.exe"
+    exe.write_bytes(b"MZold")
+    (app_dir / "portable.txt").write_text("", encoding="utf-8")
+    external_temp = tmp_path / "system-temp"
+    external_temp.mkdir()
+    monkeypatch.setattr("host.app_update.tempfile.gettempdir", lambda: str(external_temp))
+    monkeypatch.setattr(app_version, "frozen_layout", lambda: "onedir")
+    payload = _source_zip({"dsv.exe": b"MZnew", "_internal/base_library.zip": b"runtime"})
+    candidate = _onedir_release(payload)
+    commands = []
+    service = AppUpdateService(
+        data_root=app_dir,
+        install_root=app_dir,
+        kind="frozen",
+        version="0.7.22",
+        target_path=exe,
+        repo="example/repo",
+        opener=_Opener(payload),
+        release_fetcher=lambda *args, **kwargs: candidate,
+        spawn=lambda command, **kwargs: commands.append((command, kwargs)),
+        shutdown=lambda: None,
+        restart_args=[str(exe), "serve"],
+    )
+    service.check()
+    service.download()
+    _wait_download(service)
+    monkeypatch.chdir(app_dir)
+
+    status = service.install("0.7.23")
+
+    assert status["state"] == "installing"
+    command, kwargs = commands[0]
+    helper_path = Path(command[0])
+    assert not helper_path.resolve().is_relative_to(app_dir.resolve())
+    assert not Path(kwargs["cwd"]).resolve().is_relative_to(app_dir.resolve())
+    staged = Path(command[command.index("--staged") + 1])
+    backup = Path(command[command.index("--backup") + 1])
+    assert staged.parent == tmp_path
+    assert backup.parent == tmp_path
+    assert backup.name.startswith("liovault.backup-0.7.22-")

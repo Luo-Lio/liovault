@@ -145,6 +145,71 @@ def test_publish_seed_keeps_existing_generation(tmp_path):
     assert manifest.read_manifest(library).games[0].generation == "g0007"
 
 
+def test_publish_seed_upgrades_older_metadata_generation(tmp_path):
+    """插件升级带来的新快照代际更大时替换旧快照。"""
+    library = tmp_path / "library"
+    library.mkdir()
+    seed.publish_seed(library, "tskx", _seed_tree(tmp_path / "old", generation="g0007"))
+
+    result = seed.publish_seed(
+        library, "tskx", _seed_tree(tmp_path / "new", generation="g0010")
+    )
+
+    assert result.status == "published"
+    entry = manifest.read_manifest(library).games[0]
+    assert (entry.generation, entry.metadata) == ("g0010", True)
+
+
+def test_publish_seed_keeps_newer_local_metadata_generation(tmp_path):
+    """本地快照比自带快照新时保留本地，不因插件降级而回退。"""
+    library = tmp_path / "library"
+    library.mkdir()
+    seed.publish_seed(
+        library, "tskx", _seed_tree(tmp_path / "newer", generation="g0010")
+    )
+
+    result = seed.publish_seed(
+        library, "tskx", _seed_tree(tmp_path / "older", generation="g0007")
+    )
+
+    assert result.status == "existing"
+    assert manifest.read_manifest(library).games[0].generation == "g0010"
+
+
+def _commit_real_generation(library: Path, source: str, generation: str) -> None:
+    """把一份快照索引改造成真实代际指针，用于验证快照不覆盖已下载资源。"""
+    document = json.loads(
+        (library / "tskx" / "index" / f"{source}.json").read_text(encoding="utf-8")
+    )
+    document["generation"] = generation
+    path = library / "tskx" / "index" / f"{generation}.json"
+    _write_json(path, document)
+    index = GenerationIndex.from_dict(document)
+    manifest.commit(
+        library,
+        "tskx",
+        generation=generation,
+        index_path=f"tskx/index/{generation}.json",
+        index=index,
+    )
+
+
+def test_publish_seed_never_replaces_real_generation(tmp_path):
+    """真实代际即使比自带快照旧也不被覆盖。"""
+    library = tmp_path / "library"
+    library.mkdir()
+    seed.publish_seed(library, "tskx", _seed_tree(tmp_path / "first", generation="g0005"))
+    _commit_real_generation(library, "g0005", "g0006")
+
+    result = seed.publish_seed(
+        library, "tskx", _seed_tree(tmp_path / "newer", generation="g0010")
+    )
+
+    assert result.status == "existing"
+    entry = manifest.read_manifest(library).games[0]
+    assert (entry.generation, entry.metadata) == ("g0006", False)
+
+
 def test_publish_seed_refreshes_metadata_generation_when_seed_changes(tmp_path):
     library = tmp_path / "library"
     library.mkdir()

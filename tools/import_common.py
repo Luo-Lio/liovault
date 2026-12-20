@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,11 @@ from core.library.schema import GenerationIndex, Manifest, SourceRef
 
 #: 索引文件名 ``g<数字>.json``。
 GENERATION_FILE = re.compile(r"g([0-9]+)\.json\Z")
+
+#: 按需下载写入的增量观看清单在游戏树里的稳定相对路径。
+VIEW_OVERLAY_PATH = "derived/view/overlay.json"
+
+_CHUNK_SIZE = 1024 * 1024
 
 #: 来源模式白名单；派生目录里出现未知值时回退到官方来源。
 SOURCE_MODES = frozenset({"official_cdn", "offline_snapshot"})
@@ -127,11 +133,18 @@ class PackageReader:
             raise PackageError(f"资源包路径越出包目录: {member}") from exc
         return candidate
 
-    def locate(self, requirements: Mapping[str, str]) -> None:
+    def locate(
+        self, requirements: Mapping[str, str], *, require_index: bool = True
+    ) -> None:
         """定位索引与游戏元数据同属的包根，最多接受三层外包目录。
 
+        没有 ``index/gNNNN.json`` 的旧资源包可传 ``require_index=False``：
+        按 ``requirements`` 里的目录文件定位包根，``index_path`` 留空，由导入
+        流程按文件清单重建条目。
+
         Args:
-            requirements: ``名称 -> 相对包根路径``；包根必须同时包含索引与这些文件。
+            requirements: ``名称 -> 相对包根路径``；包根必须同时包含这些文件。
+            require_index: 是否要求包内存在 ``index/gNNNN.json``。
 
         Raises:
             PackageError: 找不到完整游戏树，或同层存在多个候选根。
@@ -158,9 +171,23 @@ class PackageReader:
             prefix for prefix in prefixes
             if all(present(prefix, relative) for relative in required_values)
         ]
+        if not matches and not require_index and not prefixes:
+            # 没有索引的旧包：从各必需文件的位置反推共同包根。
+            candidates: set[str] | None = None
+            for relative in required_values:
+                found: set[str] = set()
+                for name in members:
+                    if name == relative:
+                        found.add("")
+                    elif name.endswith("/" + relative):
+                        found.add(name[: -len(relative) - 1])
+                candidates = found if candidates is None else (candidates & found)
+            matches = sorted(candidates or ())
         if not matches:
             expected = "、".join(required_values)
-            raise PackageError(f"资源包中找不到 index/gNNNN.json 与 {expected}")
+            if require_index:
+                raise PackageError(f"资源包中找不到 index/gNNNN.json 与 {expected}")
+            raise PackageError(f"资源包中找不到 {expected}")
         # 先选最外层匹配根；同层多个完整游戏树属于歧义包，拒绝猜测。
         matches.sort(key=lambda item: (item.count("/") + (1 if item else 0), item))
         shallowest = matches[0].count("/") + (1 if matches[0] else 0)
@@ -175,7 +202,10 @@ class PackageReader:
             if name.startswith(index_prefix) and GENERATION_FILE.fullmatch(name[len(index_prefix):])
         ]
         if not available:
-            raise PackageError("资源包中缺少 index/gNNNN.json")
+            if require_index:
+                raise PackageError("资源包中缺少 index/gNNNN.json")
+            self.index_path = ""
+            return
 
         def generation_number(name: str) -> int:
             match = GENERATION_FILE.fullmatch(name[len(index_prefix):])
@@ -185,6 +215,33 @@ class PackageReader:
 
         full_index_path = max(available, key=generation_number)
         self.index_path = "index/" + full_index_path[len(index_prefix):]
+
+    def walk_files(self) -> list[str]:
+        """列出包根下的全部文件相对路径（POSIX 分隔、已排序）。
+
+        只返回包根内的普通文件，不跟随符号链接；目录包的遍历深度不设上限。
+
+        Returns:
+            list[str]: 相对包根的文件路径。
+        """
+        prefix = f"{self.root_prefix}/" if self.root_prefix else ""
+        if self.directory is not None:
+            start = (
+                self.directory.joinpath(*prefix.rstrip("/").split("/"))
+                if prefix else self.directory
+            )
+            result: list[str] = []
+            for current, dirs, files in os.walk(start, followlinks=False):
+                current_path = Path(current)
+                dirs[:] = [name for name in dirs if not (current_path / name).is_symlink()]
+                for name in files:
+                    candidate = current_path / name
+                    if candidate.is_symlink():
+                        continue
+                    result.append(candidate.relative_to(self.directory).as_posix())
+            return sorted(result)
+        assert self._members is not None
+        return sorted(name for name in self._members if name.startswith(prefix))
 
     def exists(self, relative: str) -> bool:
         """判断包内是否存在该文件；符号链接按错误处理。"""
@@ -447,6 +504,172 @@ def merge_entries(
     return ordered
 
 
+def _hash_package_member(reader: PackageReader, relative: str) -> tuple[int, str]:
+    """读取包内文件一次,返回真实字节数与 SHA-256。
+
+    增量清单的文件记录只有路径与角色,没有字节数和摘要;导入前必须从包里
+    实际读取补齐,后续的摘要校验才不会把它们当成无效条目。
+
+    Args:
+        reader: 已定位包根的资源包读取器。
+        relative: 包根相对的包内路径。
+
+    Returns:
+        tuple: (字节数, 十六进制 SHA-256)。
+
+    Raises:
+        PackageError: 文件读不出来。
+    """
+    digest = hashlib.sha256()
+    size = 0
+    with reader.open(relative) as stream:
+        while True:
+            block = stream.read(_CHUNK_SIZE)
+            if not block:
+                break
+            size += len(block)
+            digest.update(block)
+    return size, digest.hexdigest()
+
+
+def read_overlay_entries(
+    reader: PackageReader, game: str, generation: str
+) -> tuple[list[Any], list[str]]:
+    """读取包内的增量观看清单并还原成带真实文件记录的索引条目。
+
+    按需下载的条目只存在于 ``derived/view/overlay.json``,不写进代际索引;
+    只导入索引和素材会把它们整批留在旧库。这里把清单条目读出来,文件记录按
+    包内实际内容补齐字节数与摘要,交给后面的选择与合并流程。同 key 多条按
+    文件路径合并。清单代际与包索引不一致、条目损坏或引用的文件不在包里时
+    只跳过并记警告,不让整次导入失败。
+
+    Args:
+        reader: 已定位包根的资源包读取器。
+        game: 游戏 id,用于校验清单身份。
+        generation: 包索引的代际号,用于提示代际不一致。
+
+    Returns:
+        tuple: (索引条目列表, 警告列表)。
+
+    Raises:
+        PackageError: 清单 JSON 无法解析,或身份字段不是该游戏的合法清单。
+    """
+    if not reader.exists(VIEW_OVERLAY_PATH):
+        return [], []
+    document = json_document(reader, VIEW_OVERLAY_PATH, "增量观看清单")
+    if document.get("schema") != 1:
+        raise PackageError(f"增量观看清单 schema 不兼容: {document.get('schema')!r}")
+    if document.get("game") != game:
+        raise PackageError(
+            f"增量观看清单游戏身份不匹配: {document.get('game')!r}，预期 {game!r}"
+        )
+    rows = document.get("entries")
+    if not isinstance(rows, list):
+        raise PackageError("增量观看清单 entries 必须是数组")
+    warnings: list[str] = []
+    overlay_generation = document.get("generation")
+    if (
+        isinstance(overlay_generation, str)
+        and overlay_generation
+        and overlay_generation != generation
+    ):
+        warnings.append(
+            f"增量观看清单代际 {overlay_generation} 与包索引 {generation} 不一致，按文件内容导入"
+        )
+    merged: dict[str, Any] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key = row.get("key")
+        if not isinstance(key, str) or not key:
+            warnings.append("增量观看清单含缺少 key 的条目，已跳过")
+            continue
+        files = []
+        for item in row.get("files") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                relative = normalize_relative(item.get("path"))
+            except (TypeError, ValueError):
+                warnings.append(
+                    f"增量条目文件路径不安全，已跳过: {item.get('path')!r}"
+                )
+                continue
+            if not reader.exists(relative):
+                warnings.append(f"增量条目文件不在包内，已跳过: {relative}")
+                continue
+            size, digest = _hash_package_member(reader, relative)
+            files.append(
+                schema.LibraryFile(
+                    relative, str(item.get("role") or ""), size, digest
+                )
+            )
+        if not files:
+            continue
+        entry = schema.IndexEntry(
+            key=key,
+            kind=str(row.get("kind") or "other"),
+            group=str(row.get("group") or ""),
+            tags=[
+                tag for tag in (row.get("tags") or [])
+                if isinstance(tag, str) and tag
+            ],
+            files=files,
+            source_bundles=[],
+            depends_on=[],
+            complete=True,
+            ext={},
+        )
+        previous = merged.get(key)
+        if previous is None:
+            merged[key] = entry
+            continue
+        # 同一素材多次按需下载时清单里只有一条,这里仍按文件路径去重合并。
+        seen = {file.path for file in previous.files}
+        previous.files.extend(file for file in entry.files if file.path not in seen)
+        for tag in entry.tags:
+            if tag not in previous.tags:
+                previous.tags.append(tag)
+    return [merged[key] for key in sorted(merged)], warnings
+
+
+def with_overlay_entries(index: GenerationIndex, overlay: list[Any]) -> GenerationIndex:
+    """把增量观看条目并进包索引,同 key 保留索引已有文件记录。
+
+    Args:
+        index: 包内代际索引。
+        overlay: :func:`read_overlay_entries` 还原出的条目;空列表时原样返回。
+
+    Returns:
+        GenerationIndex: 合并后的索引,身份字段不变。
+    """
+    if not overlay:
+        return index
+    by_key = {
+        entry.key: schema.IndexEntry.from_dict(entry.to_dict())
+        for entry in index.entries
+    }
+    order = [entry.key for entry in index.entries]
+    for entry in overlay:
+        previous = by_key.get(entry.key)
+        if previous is None:
+            by_key[entry.key] = entry
+            order.append(entry.key)
+            continue
+        seen = {file.path for file in previous.files}
+        previous.files.extend(file for file in entry.files if file.path not in seen)
+        for tag in entry.tags:
+            if tag not in previous.tags:
+                previous.tags.append(tag)
+    return GenerationIndex(
+        index.schema,
+        index.game,
+        index.generation,
+        index.source,
+        [by_key[key] for key in order],
+    )
+
+
 def reidentify_derived(
     relative: str, payload: bytes, game: str, generation: str, source: SourceRef
 ) -> bytes:
@@ -477,3 +700,137 @@ def reidentify_derived(
     if "source_asset_version" in document:
         document["source_asset_version"] = source.asset_version
     return (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+#: 不参与文件还原的游戏树段：索引、派生文档与观看层扩展另有导入路径。
+RECOVERY_SKIP_SEGMENTS = frozenset({"index", "derived", "view", "viewer-ext", "logs"})
+
+
+def read_package_view_entries(reader: PackageReader) -> list[dict[str, Any]]:
+    """读取包内观看层索引的条目，单体文档与分片清单都支持。
+
+    只用于还原文件记录，读不到或格式不对时返回空表，不阻断导入。
+
+    Args:
+        reader: 已定位包根的资源包读取器。
+
+    Returns:
+        list[dict]: 条目映射列表。
+    """
+    relative = "derived/view/index.json"
+    if not reader.exists(relative):
+        return []
+    try:
+        document = json_document(reader, relative, "观看层索引")
+    except PackageError:
+        return []
+    rows = document.get("entries")
+    if isinstance(rows, list):
+        return [row for row in rows if isinstance(row, dict)]
+    result: list[dict[str, Any]] = []
+    shards = document.get("shards")
+    for shard in shards if isinstance(shards, list) else []:
+        path = shard.get("path") if isinstance(shard, dict) else None
+        if not isinstance(path, str) or not path:
+            continue
+        # 清单里的路径可能是库根相对的稳定路径 derived/<game>/view/...；
+        # 包根是游戏树，换算到游戏树内相对路径。
+        parts = path.split("/")
+        if len(parts) > 3 and parts[0] == "derived" and parts[2] == "view":
+            path = "/".join(parts[2:])
+        if not reader.exists(path):
+            continue
+        try:
+            part = json_document(reader, path, "观看层分片")
+        except PackageError:
+            continue
+        result.extend(row for row in part.get("entries") or [] if isinstance(row, dict))
+    return result
+
+
+def _known_file_rows(entry_lists: list[list[Any]]) -> dict[str, dict[str, Any]]:
+    """把若干条目表展开成 文件路径 -> 条目字段 的映射，先出现的优先。"""
+    known: dict[str, dict[str, Any]] = {}
+    for entries in entry_lists:
+        for entry in entries:
+            key = entry.get("key") if isinstance(entry, dict) else getattr(entry, "key", None)
+            if not isinstance(key, str) or not key:
+                continue
+            if isinstance(entry, dict):
+                kind = str(entry.get("kind") or "other")
+                group = str(entry.get("group") or "")
+                tags = [tag for tag in (entry.get("tags") or []) if isinstance(tag, str)]
+                files = entry.get("files") or []
+            else:
+                kind = str(getattr(entry, "kind", "") or "other")
+                group = str(getattr(entry, "group", "") or "")
+                tags = list(getattr(entry, "tags", []) or [])
+                files = getattr(entry, "files", []) or []
+            for item in files:
+                path = item.get("path") if isinstance(item, dict) else getattr(item, "path", None)
+                role = item.get("role") if isinstance(item, dict) else getattr(item, "role", "")
+                if not isinstance(path, str) or not path or path in known:
+                    continue
+                known[path] = {
+                    "key": key,
+                    "kind": kind,
+                    "group": group,
+                    "tags": tags,
+                    "role": str(role or ""),
+                }
+    return known
+
+
+def recover_entries_from_files(
+    reader: PackageReader,
+    local_index: GenerationIndex | None,
+    extra_entry_lists: list[list[Any]],
+) -> tuple[list[Any], list[str]]:
+    """按本机索引与包内观看清单的文件表，把纯资源包还原成索引条目。
+
+    文件是内容寻址的，路径本身不能反推逻辑分组；只有已经知道路径属于哪个
+    条目时才能确定还原。先按本机活动索引，再按包内观看清单与增量清单建立
+    文件表，命中后从包里实际读取补齐字节数与摘要。
+
+    Args:
+        reader: 已定位包根的资源包读取器。
+        local_index: 本机活动索引；空库为 ``None``。
+        extra_entry_lists: 包内观看层索引、增量清单等条目表，按优先级排列。
+
+    Returns:
+        tuple: (还原出的索引条目, 无法归属的文件路径)。
+
+    复杂度:
+        时间 O(包内文件数 + 命中文件字节数)，空间 O(命中条目数)。
+    """
+    known = _known_file_rows([
+        list(local_index.entries) if local_index is not None else [],
+        *extra_entry_lists,
+    ])
+    entries: dict[str, Any] = {}
+    unmatched: list[str] = []
+    for relative in reader.walk_files():
+        first = relative.split("/", 1)[0]
+        if first in RECOVERY_SKIP_SEGMENTS or relative in {"manifest.json", ".seed-published"}:
+            continue
+        row = known.get(relative)
+        if row is None:
+            unmatched.append(relative)
+            continue
+        size, digest = _hash_package_member(reader, relative)
+        entry = entries.get(row["key"])
+        if entry is None:
+            entry = schema.IndexEntry(
+                key=row["key"],
+                kind=row["kind"],
+                group=row["group"],
+                tags=list(row["tags"]),
+                files=[],
+                source_bundles=[],
+                depends_on=[],
+                complete=True,
+                ext={},
+            )
+            entries[row["key"]] = entry
+        entry.files.append(schema.LibraryFile(relative, row["role"], size, digest))
+    return [entries[key] for key in sorted(entries)], unmatched

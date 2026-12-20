@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -109,6 +110,26 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _is_within_path(path: Path, root: Path) -> bool:
+    """判断路径是否位于给定目录内（含目录本身）。
+
+    Args:
+        path: 待检查路径。
+        root: 目录边界。
+
+    Returns:
+        bool: 路径与边界相同或位于其下时返回 ``True``；无法规范化时返回 ``False``。
+
+    复杂度:
+        时间 O(路径长度)，空间 O(1)。
+    """
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _describe_error(exc: BaseException) -> str:
@@ -466,6 +487,21 @@ class AppUpdateService:
             "version": doc.get("version") if isinstance(doc.get("version"), str) else "",
             "message": doc.get("message") if isinstance(doc.get("message"), str) else "",
             "at": doc.get("at") if isinstance(doc.get("at"), str) else "",
+        }
+
+    def diagnostics_doc(self) -> dict[str, Any]:
+        """返回更新状态与上次结果的只读快照,供诊断包脱敏后附带。
+
+        Returns:
+            dict: ``state`` 是 ``state.json`` 的内容,``result`` 是
+            ``result.json`` 的内容;文件缺失或损坏时为 ``None``。
+
+        复杂度:
+            时间/空间 O(两个文件大小)。
+        """
+        return {
+            "state": _read_json(self.state_path),
+            "result": _read_json(self.result_path),
         }
 
     # --- 检查 -----------------------------------------------------------------
@@ -923,12 +959,18 @@ class AppUpdateService:
         try:
             current = Path.cwd().resolve()
         except OSError:
-            return self.data_root
-        try:
-            current.relative_to(self.install_root)
-        except ValueError:
+            current = None
+        if current is not None and not _is_within_path(current, self.install_root):
             return current
-        return self.data_root
+        # 便携模式的数据根就是安装目录本身，不能再回退到它。
+        for candidate in (
+            self.data_root,
+            Path(tempfile.gettempdir()),
+            self.install_root.parent,
+        ):
+            if candidate.is_dir() and not _is_within_path(candidate, self.install_root):
+                return candidate
+        return self.install_root.parent
 
     def _helper_env(self) -> dict[str, str] | None:
         """源码态让 helper 能导入当前安装目录里的模块。"""
@@ -941,15 +983,36 @@ class AppUpdateService:
         )
         return env
 
+    def _helper_root(self) -> Path:
+        """返回更新助手的复制与运行根目录，必须位于安装目录之外。
+
+        常规安装沿用数据目录下的 ``updates/helpers``；便携模式的数据根就是
+        安装目录本身，复制进去后运行中的助手会占住即将整体替换的目录，
+        因此改放到系统临时目录下的独立目录。
+
+        Returns:
+            Path: 助手目录的父目录，可能尚不存在。
+
+        复杂度:
+            O(路径长度) 时间与空间。
+        """
+        if not _is_within_path(self.helpers_root, self.install_root):
+            return self.helpers_root
+        base = Path(tempfile.gettempdir())
+        if _is_within_path(base, self.install_root):
+            base = self.install_root.parent
+        return base / f"liovault-update-helper-{uuid.uuid4().hex[:12]}"
+
     def _prepare_helper_exe(self) -> Path:
         """准备独立运行的 helper exe;onedir 形态要连 _internal 一起带上。"""
         exe_src = Path(sys.executable).resolve()
-        self.helpers_root.mkdir(parents=True, exist_ok=True)
+        root = self._helper_root()
+        root.mkdir(parents=True, exist_ok=True)
         if app_version.frozen_layout() != "onedir":
-            helper = self.helpers_root / f"helper-{uuid.uuid4().hex[:12]}.exe"
+            helper = root / f"helper-{uuid.uuid4().hex[:12]}.exe"
             _copy_file(exe_src, helper)
             return helper
-        helper_dir = self.helpers_root / f"helper-{uuid.uuid4().hex[:12]}"
+        helper_dir = root / f"helper-{uuid.uuid4().hex[:12]}"
         helper_dir.mkdir(parents=True, exist_ok=False)
         helper = helper_dir / exe_src.name
         try:
@@ -960,7 +1023,7 @@ class AppUpdateService:
                     internal_src, helper_dir / "_internal", copy_function=_link_or_copy
                 )
         except BaseException:
-            # 复制失败就清掉半成品,否则留在 updates/helpers 下只会越积越多。
+            # 复制失败就清掉半成品,否则留在助手目录下只会越积越多。
             shutil.rmtree(helper_dir, ignore_errors=True)
             raise
         return helper

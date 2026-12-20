@@ -134,7 +134,7 @@ android -> viewer 静态文件和 host HTTP 契约
 
 访问地址由 `host/netinfo.py` 统一选择：当前连接实际使用的网卡排最前，其次是默认路由所在网卡与其他非公网地址，回环、组播与 `169.254.0.0/16` 链路本地地址被过滤，主机名解析结果还要通过本机 UDP 绑定校验；`lanAddress` 为具体地址时只公布该网卡。mDNS 宣告与 `Host` 白名单复用同一套地址，`Host` 校验对当前连接地址直接放行。
 
-日志由 `host/logs.py` 统一配置，根 logger 为 `dsv`，写 `<用户数据>/logs/liovault.log`，按 2 MiB 轮转并保留 3 份，`DSV_LOG_DIR` 可覆盖目录。任务时间线由 `collector/task_logs.py` 保存在内存，每任务最多 300 行、最多 50 个任务。诊断包在内存中组装，含脱敏后的环境、库摘要、设置、任务与日志副本，不落盘。
+日志由 `host/logs.py` 统一配置，根 logger 为 `dsv`，写 `<用户数据>/logs/liovault.log`，按 2 MiB 轮转并保留 3 份，`DSV_LOG_DIR` 可覆盖目录。任务时间线由 `collector/task_logs.py` 保存在内存，每任务最多 300 行、最多 50 个任务。诊断包在内存中组装，含脱敏后的环境、库摘要（每个游戏的代际、条目数、完整性、目录快照标记、来源版本与索引文件是否存在）、设置、任务、程序更新状态与上次安装结果（`updates/state.json`、`updates/result.json`）以及日志副本，不落盘。
 
 `host/single_instance.py` 用命名互斥量保证单实例，第二次启动通过 `/api/instance/activate` 唤起已有实例并打开主页。托盘退出前会检查局域网客户端窗口，有人在访问时先确认。
 

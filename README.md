@@ -71,7 +71,7 @@ pip install -r requirements-optional.txt
 
 需要固定位置时，用 `--storage <目录>` 指定存储根并写入设置；`--library` 只覆盖库根，不改变存储根；环境变量 `DSV_STORAGE_ROOT` 可覆盖存储根，适合脚本和临时测试；旧环境变量 `DSV_DATA_ROOT` 在未设置存储根时仍作为可写数据根。设置页只显示存储根与当前库位置，不能直接修改存储根，改位置只能走首次启动向导或 `--storage`。
 
-exe 同目录有 `portable.txt` 时进入便携模式：`LOCALAPPDATA` 指到同目录 `user-data/`，库改为 `<exe>/library-root`，`data/`、`plugins/` 与 `updates/` 直接放在 exe 所在目录。测试包和随身目录用它隔离本机已安装版本的设置与资源；普通安装不需要这个文件。
+exe 同目录有 `portable.txt` 时进入便携模式：`LOCALAPPDATA` 指到同目录 `user-data/`，库改为 `<exe>/library-root`，`data/`、`plugins/` 与 `updates/` 直接放在 exe 所在目录。测试包和随身目录用它隔离本机已安装版本的设置与资源；普通安装不需要这个文件。便携目录在应用内更新时会保留 `portable.txt` 与 `user-data/`、`library-root/`、`data/`、`plugins/`、`updates/` 等用户数据，旧程序文件留在同级备份目录。
 
 添加游戏后，采集会从游戏官方公开地址读取资源。本仓库不附带游戏资源，资源权利归对应游戏的权利人所有。
 

@@ -21,6 +21,8 @@ assets/**
 
 `view/**` 与可选的 `liovault-package.json` 不参与导入。观看层分片是否重建由插件的 `view_shards` 决定：例如 DOTABYSS 按合并后的索引重新生成；TSKX 重建 `derived/view/{index,bookvoices,audio}.json`；Aoharu 的目录不从观看层分片读取。原始游戏 bundle 不在支持范围内，导入端不运行 UnityPy。
 
+没有 `index/gNNNN.json` 的旧库（只拷了资源文件）也可以导入：包根按 `package_files` 定位，条目按可信度分层还原。先用本机活动索引的文件表把同路径文件挂回原条目，再用包内 `derived/view/index.json` 与 `derived/view/overlay.json` 的文件表补，剩下的交给插件的 `import_infer_entries(reader, files, local_index, local_docs)` 按命名规则推断；`files` 是 `{"path","bytes","sha256"}` 列表，主程序已读好摘要。无法归属的文件逐条记警告，不静默丢弃。无索引包必须配合本机已有代际，来源身份沿用本机活动代际；空库没有来源身份时拒绝导入。
+
 ZIP 与已解压目录按同一套规则读取。ZIP 只读中央目录和选中成员，不会先解压整包；目录导入直接读文件，不复制、不移动源目录。
 
 ## 插件契约

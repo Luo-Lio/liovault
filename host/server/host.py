@@ -288,11 +288,11 @@ class LibraryHost:
             self.game_update.invalidate()
 
     def publish_plugin_seed(self, plugin_id: str) -> dict | None:
-        """把某个已生效插件自带的目录快照发布到空资源库。
+        """把某个已生效插件自带的目录快照发布到资源库。
 
-        插件安装接口刷新插件管理器后调用；只有该游戏还没有激活代际时才发布，
-        已有真实资源或旧快照时原样保留。发布失败不阻断插件安装，结果里带
-        ``status=error`` 与原因，插件本身仍可正常使用。
+        插件安装接口刷新插件管理器后调用；已有真实代际时不覆盖，已有元数据
+        快照时只有自带快照代际更新才替换，本地更新的快照保留。发布失败不阻断
+        插件安装，结果里带 ``status=error`` 与原因，插件本身仍可正常使用。
 
         Args:
             plugin_id: 插件 id，同时作为游戏 id。
@@ -335,10 +335,11 @@ class LibraryHost:
         return dataclasses.asdict(result)
 
     def publish_missing_seeds(self) -> list[dict]:
-        """为所有自带快照、但库里还没有代际的插件补发布。
+        """为所有自带快照的插件补发布一次。
 
         启动时调用一次，覆盖「插件已在旧版本装好、升级程序后才获得快照能力」
-        的情况；已经有任何激活代际的游戏会被 :func:`publish_seed` 跳过。
+        的情况；已有真实代际的游戏、以及本地快照比自带更新的游戏会被
+        :func:`publish_seed` 跳过。
 
         Returns:
             list[dict]: 每个带快照插件的发布结果（没有快照的不出现）。

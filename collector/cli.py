@@ -1176,12 +1176,15 @@ def _serve(args: argparse.Namespace) -> int:
             else:
                 log_lines = tail_all(1000)
             settings = host.settings_reader() if host.settings_reader is not None else None
+            app_update = getattr(host, "app_update", None)
+            update = app_update.diagnostics_doc() if app_update is not None else None
             return build_diagnostics_zip(
                 Path(host.library_root),
                 settings=settings,
                 task_history=task_history,
                 log_lines=log_lines,
                 task_logs=task_logs,
+                update=update,
             )
 
         launcher.diagnostics_fn = diagnostics

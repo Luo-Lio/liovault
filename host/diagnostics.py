@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from core.library.manifest import read_manifest
+from core.library.paths import normalize_relative
 from core.version import APP_VERSION, frozen_layout
 
 __all__ = ["build_diagnostics", "build_diagnostics_zip", "sanitize_text"]
@@ -128,6 +129,28 @@ def _sanitize_value(value: Any, library_root, home) -> Any:
     return value
 
 
+def _index_present(root: Path, relative: str) -> bool:
+    """清单指向的索引文件是否真的在库根下。
+
+    清单指针与磁盘文件可能脱节(外部删除、复制不完整):诊断里只报布尔值,
+    不读索引内容,代价 O(1)。
+
+    Args:
+        root: 资源库根目录。
+        relative: 清单里的索引相对路径,可为空。
+
+    Returns:
+        bool: 路径安全且是普通文件时为 ``True``。
+    """
+    if not relative:
+        return False
+    try:
+        safe = normalize_relative(str(relative))
+        return root.joinpath(*safe.split("/")).is_file()
+    except (OSError, ValueError):
+        return False
+
+
 #: 任务错误在诊断包中的保留长度;批量导出失败能有数千条同类原因,
 #: 整段塞进诊断包既不可读又臃肿,只留头部并记全长。
 _ERROR_HEAD_CHARS = 2000
@@ -181,6 +204,7 @@ def build_diagnostics(
     task_history=None,
     log_lines=None,
     task_logs=None,
+    update=None,
     now=None,
 ) -> dict:
     """汇总脱敏后的运行环境、库摘要、最近任务与最近日志。
@@ -191,6 +215,7 @@ def build_diagnostics(
         task_history: 可选任务历史序列或迭代器。
         log_lines: 可选日志行序列。
         task_logs: 可选 ``{任务 id: 日志行}`` 映射,按 id 附到对应任务尾巴。
+        update: 可选程序更新状态与上次结果的映射。
         now: 可选生成时间，便于调用方测试固定输出。
 
     Returns:
@@ -220,6 +245,12 @@ def build_diagnostics(
                     "generation": game.generation,
                     "entryCount": game.entry_count,
                     "complete": game.complete,
+                    # 目录快照(metadata)没有素材文件，页面看起来「目录齐全、全部未下载」；
+                    # 来源版本和索引是否在盘上则用来判断清单与代际是否还对得上。
+                    "metadata": game.metadata,
+                    "sourceAssetVersion": game.source_asset_version,
+                    "index": game.index,
+                    "indexPresent": _index_present(root, game.index),
                 }
                 for game in manifest.games
             ],
@@ -232,6 +263,7 @@ def build_diagnostics(
         home = Path.home()
     except (OSError, RuntimeError):
         home = None
+    update_doc = update if isinstance(update, dict) else {}
     diagnostics = {
         "schema": 1,
         "generatedAt": generated_at,
@@ -248,6 +280,7 @@ def build_diagnostics(
         "settings": _sanitize_value(settings_doc, root, home),
         "library": library_doc,
         "tasks": tasks,
+        "update": _sanitize_value(update_doc, root, home),
         "logs": [sanitize_text(line, library_root=root, home=home) for line in logs],
     }
     return diagnostics
@@ -260,6 +293,7 @@ def build_diagnostics_zip(
     task_history=None,
     log_lines=None,
     task_logs=None,
+    update=None,
     now=None,
 ) -> bytes:
     """将诊断 JSON、脱敏日志与说明文本压入内存 zip 并返回字节。
@@ -269,6 +303,8 @@ def build_diagnostics_zip(
         settings: 可选设置快照。
         task_history: 可选任务历史。
         log_lines: 可选日志行。
+        task_logs: 可选 ``{任务 id: 日志行}`` 映射。
+        update: 可选程序更新状态与上次结果。
         now: 可选生成时间。
 
     Returns:
@@ -283,6 +319,7 @@ def build_diagnostics_zip(
         task_history=task_history,
         log_lines=log_lines,
         task_logs=task_logs,
+        update=update,
         now=now,
     )
     buffer = BytesIO()
@@ -291,8 +328,8 @@ def build_diagnostics_zip(
     readme = (
         "LioVault 诊断包\n\n"
         "diagnostics.json 包含应用环境(含版本号与发行布局)、资源库摘要、最近任务"
-        "(含任务范围、进度、错误摘要与该任务的日志尾巴,错误过长时只留头部并记全长)"
-        "和日志行。\n"
+        "(含任务范围、进度、错误摘要与该任务的日志尾巴,错误过长时只留头部并记全长)、"
+        "程序更新状态与上次安装结果,以及日志行。\n"
         "日志内容经过脱敏；分享前请自行检查诊断数据。\n"
     )
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:

@@ -35,8 +35,13 @@ from core.library.writer import GenerationWriter
 from core.module import optional_capability
 from tools.import_common import (
     PackageError,
+    _hash_package_member,
     load_index,
+    read_overlay_entries,
+    read_package_view_entries,
+    recover_entries_from_files,
     validate_catalog_identity,
+    with_overlay_entries,
 )
 from tools.import_common import (
     PackageReader as _PackageReader,
@@ -89,6 +94,100 @@ def _load_package(
     return index, catalog
 
 
+def _load_package_with_overlay(
+    reader: _PackageReader,
+    game: str,
+    module: Any,
+    library_root: Path,
+    *,
+    local_index: GenerationIndex | None = None,
+    local_catalog: dict[str, Any] | None = None,
+) -> tuple[GenerationIndex, dict[str, Any] | None, list[str]]:
+    """读取包内索引,并把增量观看清单的条目并进索引。
+
+    按需下载的素材只写在 ``derived/view/overlay.json``,不在代际索引里。只导入
+    索引和素材会让这些条目留在旧库,新库的观看层随即把它们当成未下载。
+
+    包里没有代际索引时(旧库只拷了资源文件),按文件清单还原条目:先用本机
+    活动索引和包内观看清单的文件表精确归属,余下的交给插件的
+    ``import_infer_entries`` 按命名规则推断。没有本机代际就无法确定来源身份,
+    此时拒绝导入。
+
+    Args:
+        reader: 已定位包根的资源包读取器。
+        game: 游戏 id。
+        module: 游戏模块,用于可选的文件推断能力。
+        library_root: 本机库根,读取活动索引。
+        local_index: 已读取的本机活动索引;省略时现读。
+        local_catalog: 已读取的本机 catalog;省略时随索引一起读。
+
+    Returns:
+        tuple: (合并后的索引, catalog 或 ``None``, 警告列表)。
+    """
+    if not reader.index_path:
+        if local_index is None and local_catalog is None:
+            local_index, local_catalog = _local_index_and_catalog(library_root, game)
+        return _infer_package_index(
+            reader, game, module, local_index, local_catalog, library_root
+        )
+    index, catalog = _load_package(reader, game)
+    overlay, warnings = read_overlay_entries(reader, game, index.generation)
+    return with_overlay_entries(index, overlay), catalog, warnings
+
+
+def _infer_package_index(
+    reader: _PackageReader,
+    game: str,
+    module: Any,
+    local_index: GenerationIndex | None,
+    local_catalog: dict[str, Any] | None,
+    library_root: Path,
+) -> tuple[GenerationIndex, dict[str, Any] | None, list[str]]:
+    """为没有索引的旧资源包还原一份可导入的索引。"""
+    if local_index is None:
+        raise PackageError(
+            "资源包没有代际索引，且本机没有这个游戏的活动代际，无法确定来源身份"
+        )
+    generation = local_index.generation
+    warnings: list[str] = []
+    extra_lists: list[list[Any]] = []
+    try:
+        overlay_rows, overlay_warnings = read_overlay_entries(reader, game, generation)
+    except PackageError as exc:
+        warnings.append(f"增量观看清单无法读取，已忽略: {exc}")
+    else:
+        extra_lists.append(overlay_rows)
+        warnings.extend(overlay_warnings)
+    extra_lists.append(read_package_view_entries(reader))
+    entries, unmatched = recover_entries_from_files(reader, local_index, extra_lists)
+    index = GenerationIndex(
+        schema.SCHEMA,
+        game,
+        generation,
+        local_index.source,
+        entries,
+    )
+    infer = optional_capability(module, "import_infer_entries")
+    if unmatched:
+        if callable(infer):
+            local_reader = optional_capability(module, "import_local_docs")
+            local_docs = (
+                local_reader(library_root, game) if callable(local_reader) else None
+            )
+            inventory = []
+            for relative in unmatched:
+                size, digest = _hash_package_member(reader, relative)
+                inventory.append({"path": relative, "bytes": size, "sha256": digest})
+            inferred, infer_warnings = infer(
+                reader, inventory, local_index, local_docs
+            )
+            index = with_overlay_entries(index, list(inferred))
+            warnings.extend(infer_warnings)
+        else:
+            warnings.append(f"{len(unmatched)} 个文件无法归属到条目，已跳过")
+    return index, local_catalog, warnings
+
+
 def _local_version(library_root, game: str) -> str:
     """读取本地清单里该游戏的资源版本；未安装时为空串。"""
     try:
@@ -120,14 +219,22 @@ def scan_package(
     if profile is None:
         raise PackageError(f"游戏 {game!r} 不支持资源包导入")
     with _PackageReader(package_path) as reader:
-        reader.locate(dict(profile.package_files))
-        index, catalog = _load_package(reader, game)
+        reader.locate(dict(profile.package_files), require_index=False)
+        index, catalog, overlay_warnings = _load_package_with_overlay(
+            reader, game, module, Path(library_root)
+        )
         load_docs = _required_capability(module, "import_load", game)
         scan = _required_capability(module, "import_scan", game)
         docs = load_docs(reader, index, catalog)
         body = scan(reader, index, docs)
         if not isinstance(body, dict):
             raise PackageError(f"游戏 {game!r} 的 import_scan 返回值必须是对象")
+        if overlay_warnings:
+            warnings = body.get("warnings")
+            body["warnings"] = [
+                *(warnings if isinstance(warnings, list) else []),
+                *overlay_warnings,
+            ]
         source = index.source.to_dict()
         local_version = _local_version(library_root, game)
         return {
@@ -495,12 +602,15 @@ def _run_import_locked(
     import_select = _required_capability(module, "import_select", game)
     import_derive = _required_capability(module, "import_derive", game)
     with _PackageReader(package_path) as reader:
-        reader.locate(dict(profile.package_files))
-        package_index, package_catalog = _load_package(reader, game)
+        reader.locate(dict(profile.package_files), require_index=False)
+        local_index, local_catalog = _local_index_and_catalog(library_root, game)
+        package_index, package_catalog, overlay_warnings = _load_package_with_overlay(
+            reader, game, module, library_root,
+            local_index=local_index, local_catalog=local_catalog,
+        )
         if _source_is_empty(package_index.source):
             raise PackageError("资源包索引 source 为空，无法建立新代际")
         package_docs = import_load(reader, package_index, package_catalog)
-        local_index, local_catalog = _local_index_and_catalog(library_root, game)
         local_reader = optional_capability(module, "import_local_docs")
         local_docs = (
             local_reader(library_root, game)
@@ -528,7 +638,8 @@ def _run_import_locked(
         source = package_index.source
         staged_paths = set(derived_sources)
         warnings = list(dict.fromkeys(
-            list(extra_warnings)
+            overlay_warnings
+            + list(extra_warnings)
             + [f"跳过冲突文件: {path}" for path in conflicts]
             + [
                 f"缺少可选派生文件: {path.removeprefix('derived/')}"

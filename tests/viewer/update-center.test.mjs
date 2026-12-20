@@ -422,6 +422,7 @@ test('侧栏更新图标打开居中弹窗,包含版本变化、更新内容与�
   assert.doesNotMatch(js, /cg-update-prompt-/)
   assert.match(js, /scheduleStartupPoll/)
   assert.match(js, /STARTUP_POLL_LIMIT/)
+  assert.match(js, /请重新打开程序查看安装结果/)
   assert.match(core, /export function compareVersions/)
   assert.match(core, /export function isNewerVersion/)
   assert.match(core, /export function appUpdateAction/)

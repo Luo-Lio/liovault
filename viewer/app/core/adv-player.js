@@ -659,7 +659,7 @@ export function attachPlayer({
       box.style.lineHeight = '1'
       box.style.color = color
       box.style.fontWeight = '700'
-      box.style.fontFamily = '"Noto Sans JP","Yu Gothic","Hiragino Kaku Gothic ProN",sans-serif'
+      box.style.fontFamily = '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Noto Sans SC","Yu Gothic UI","Meiryo",sans-serif'
       box.style.letterSpacing = '0.04em'
       box.style.whiteSpace = 'nowrap'
     }

@@ -23,6 +23,16 @@ _RETRY_DELAY_SECONDS = 0.25
 _WINDOWS_SYNCHRONIZE = 0x00100000
 _WAIT_OBJECT_0 = 0x00000000
 _WAIT_TIMEOUT = 0x00000102
+_PORTABLE_MARKER = "portable.txt"
+#: 便携目录整目录替换时保留的顶层条目，对应 exe 同目录的便携数据布局。
+_PORTABLE_ENTRIES = (
+    "portable.txt",
+    "user-data",
+    "library-root",
+    "data",
+    "plugins",
+    "updates",
+)
 
 
 def wait_for_process(pid: int, timeout: float) -> bool:
@@ -175,6 +185,57 @@ def _retry_replace(source: Path, destination: Path) -> None:
     raise OSError("替换操作未执行")
 
 
+def _preserved_entries(target: Path, kind: str) -> tuple[str, ...]:
+    """列出冻结态文件夹便携安装跨整目录替换时需保留的顶层条目。
+
+    参数：`target` 是当前安装路径，`kind` 是 frozen 或 source。
+    返回：`target` 目录存在 `portable.txt` 时，其中实际存在的便携条目名；其余情况返回空元组。
+    异常：不向调用方抛出异常，路径异常按非便携处理。
+    复杂度：固定条目数，O(1) 时间与空间。
+    """
+    if kind != "frozen" or not target.is_dir():
+        return ()
+    try:
+        if not (target / _PORTABLE_MARKER).is_file():
+            return ()
+    except OSError:
+        return ()
+    return tuple(name for name in _PORTABLE_ENTRIES if os.path.lexists(target / name))
+
+
+def _move_back_entries(source: Path, destination: Path, names: list[str]) -> list[str]:
+    """把已移出的便携条目移回备份目录，返回仍留在 `source` 的条目名。
+
+    参数：`source` 是当前存放条目的目录，`destination` 是恢复目录，`names` 是条目名。
+    返回：移回失败的条目名列表；全部成功时为空列表。
+    异常：不向调用方抛出异常，失败条目由调用方写入错误说明。
+    复杂度：每个条目最多执行 `_RENAME_ATTEMPTS` 次替换，额外空间为 O(条目数)。
+    """
+    leftovers: list[str] = []
+    for name in names:
+        try:
+            _retry_replace(source / name, destination / name)
+        except OSError:
+            leftovers.append(name)
+    return leftovers
+
+
+def _restore_previous_target(backup: Path, target: Path) -> OSError | None:
+    """替换失败时把备份目录移回目标路径；成功返回 None。"""
+    try:
+        _retry_replace(backup, target)
+    except OSError as exc:
+        return exc
+    return None
+
+
+def _leftover_note(leftovers: list[str], staged: Path) -> str:
+    """生成未能移回备份的便携条目的错误说明补充。"""
+    if not leftovers:
+        return ""
+    return f"；以下便携条目未能移回，仍保留在 {staged}：{'、'.join(leftovers)}"
+
+
 def _timestamp() -> str:
     """生成秒精度的 UTC 时间戳。
 
@@ -281,30 +342,62 @@ def _validate_update_paths(
             raise ValueError("暂存与备份路径不能位于当前安装目录内")
 
 
-def _replace_transaction(target: Path, staged: Path, backup: Path) -> str | None:
-    """执行备份、切换和失败恢复。
+def _replace_transaction(
+    target: Path,
+    staged: Path,
+    backup: Path,
+    *,
+    preserve_entries: tuple[str, ...] = (),
+) -> str | None:
+    """执行备份、便携数据迁移、切换和失败恢复。
 
-    参数：`target` 是当前安装路径，`staged` 是要切换的版本，`backup` 是旧版本副本路径。
-    返回：全部成功时返回 None，切换失败时返回中文错误说明。
-    异常：首次备份失败时返回其中文错误；恢复也失败时同时说明两类错误。
-    复杂度：每步最多执行 `_RENAME_ATTEMPTS` 次替换，额外空间为 O(1)。
+    参数：`target` 是当前安装路径，`staged` 是要切换的版本，`backup` 是旧版本副本路径；
+    `preserve_entries` 是便携文件夹安装需要在替换后保留的用户条目名。
+    返回：全部成功时返回 None，失败时返回中文错误说明。
+    异常：不向调用方抛出异常；恢复也失败时同时说明两类错误。
+    复杂度：每步最多执行 `_RENAME_ATTEMPTS` 次替换，额外空间为 O(条目数)。
     """
+    if preserve_entries:
+        conflicts = [name for name in preserve_entries if os.path.lexists(staged / name)]
+        if conflicts:
+            return f"新版本目录包含便携数据条目，拒绝覆盖：{'、'.join(conflicts)}"
     try:
         _retry_replace(target, backup)
     except OSError as exc:
         return f"备份当前版本失败：{exc}"
 
+    moved: list[str] = []
+    for name in preserve_entries:
+        try:
+            _retry_replace(backup / name, staged / name)
+        except OSError as move_error:
+            leftovers = _move_back_entries(staged, backup, moved)
+            restore_error = _restore_previous_target(backup, target)
+            if restore_error is not None:
+                return (
+                    f"切换新版本失败：{move_error}；恢复当前版本也失败：{restore_error}；"
+                    f"旧版本仍保留在 {backup}" + _leftover_note(leftovers, staged)
+                )
+            return (
+                f"切换新版本失败：{move_error}；已恢复当前版本"
+                + _leftover_note(leftovers, staged)
+            )
+        moved.append(name)
+
     try:
         _retry_replace(staged, target)
     except OSError as replace_error:
-        try:
-            _retry_replace(backup, target)
-        except OSError as restore_error:
+        leftovers = _move_back_entries(staged, backup, moved)
+        restore_error = _restore_previous_target(backup, target)
+        if restore_error is not None:
             return (
                 f"切换新版本失败：{replace_error}；恢复当前版本也失败：{restore_error}；"
-                f"旧版本仍保留在 {backup}"
+                f"旧版本仍保留在 {backup}" + _leftover_note(leftovers, staged)
             )
-        return f"切换新版本失败：{replace_error}；已恢复当前版本"
+        return (
+            f"切换新版本失败：{replace_error}；已恢复当前版本"
+            + _leftover_note(leftovers, staged)
+        )
     return None
 
 
@@ -331,6 +424,49 @@ def _launch_restart(restart: list[str], cwd: Path) -> None:
     else:
         options["start_new_session"] = True
     subprocess.Popen(list(restart), **options)
+
+
+def _restart_after_failure(
+    restart: list[str] | None,
+    *,
+    kind: str,
+    target: Path,
+    requested_cwd: Path | None,
+) -> None:
+    """安装或回滚失败后把仍可用的旧版本重新拉起来。
+
+    助手只有在旧进程确认退出后才会走到这里,重启不会与旧进程争抢端口。
+    目标路径已被恢复时用它启动;目标不存在(替换与恢复都失败)时不启动,
+    避免在便携模式下用错误的数据根打开程序。启动失败不向调用方抛出异常,
+    失败原因仍以结果文件为准。
+
+    参数：`restart` 是重启命令,`kind` 是 source 或 frozen,`target` 是安装
+    路径,`requested_cwd` 是调用方原来的工作目录。
+    返回:无。
+    异常:不向调用方抛出异常。
+    复杂度:O(命令参数总长度)。
+    """
+    if not restart or not os.path.lexists(target):
+        return
+    command = list(restart)
+    if kind == "frozen":
+        command[0] = (
+            str(target / Path(restart[0]).name) if target.is_dir() else str(target)
+        )
+    install_root = target if kind == "source" or target.is_dir() else target.parent
+    candidates: list[Path] = []
+    for candidate in (requested_cwd, install_root, _safe_directory(install_root)):
+        if candidate is None or not candidate.is_dir():
+            continue
+        if any(_path_key(item) == _path_key(candidate) for item in candidates):
+            continue
+        candidates.append(candidate)
+    for restart_cwd in candidates:
+        try:
+            _launch_restart(command, restart_cwd)
+            return
+        except Exception:
+            continue
 
 
 def apply_update(
@@ -360,11 +496,13 @@ def apply_update(
     backup_path = Path(".")
     result_file: Path | None = None
     requested_cwd: Path | None = None
+    paths_ready = False
     try:
         target_path = _absolute_path(target)
         staged_path = _absolute_path(staged)
         backup_path = _absolute_path(backup)
         result_file = _absolute_path(result_path)
+        paths_ready = True
         if restart is not None and (
             not isinstance(restart, list) or any(not isinstance(part, str) for part in restart)
         ):
@@ -385,7 +523,10 @@ def apply_update(
         except OSError as exc:
             raise OSError(f"无法切换到安装目录之外的工作目录：{exc}") from exc
 
-        failure_message = _replace_transaction(target_path, staged_path, backup_path)
+        preserve_entries = _preserved_entries(target_path, kind_text)
+        failure_message = _replace_transaction(
+            target_path, staged_path, backup_path, preserve_entries=preserve_entries
+        )
         if failure_message is not None:
             result = _make_result(
                 ok=False,
@@ -461,6 +602,15 @@ def apply_update(
     except (OSError, TypeError, ValueError) as exc:
         result["ok"] = False
         result["message"] = f"{result['message']}；写入结果文件失败：{exc}"
+    if not result.get("ok") and paths_ready:
+        # 失败后把旧版本拉起来,否则服务一直不在,界面只能等到超时,
+        # 用户也看不到结果文件里的真实原因。
+        _restart_after_failure(
+            restart,
+            kind=kind_text,
+            target=target_path,
+            requested_cwd=requested_cwd,
+        )
     return result
 
 
