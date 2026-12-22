@@ -169,6 +169,69 @@ def test_serve_passes_plugin_dirs_to_launcher(monkeypatch, tmp_path):
     assert instance.released is True
 
 
+def test_collect_passes_plugin_dirs_to_plugin_manager(monkeypatch, tmp_path):
+    """``collect --plugin-dir`` 可重复，并按原顺序传给插件管理器。"""
+    from host.settings import Settings
+
+    first = tmp_path / "plugin-a"
+    second = tmp_path / "plugin-b"
+    captured = {}
+
+    def fake_manager(dev_dirs=()):
+        """记录开发插件目录，不扫描真实插件。"""
+        captured["dev_dirs"] = list(dev_dirs)
+        return object()
+
+    monkeypatch.setattr("collector.cli._ACTIVE_PLUGINS", None)
+    monkeypatch.setattr(
+        "collector.cli.load_settings",
+        lambda: Settings(library_root=str(tmp_path / "library")),
+    )
+    monkeypatch.setattr("collector.cli._plugin_manager", fake_manager)
+    monkeypatch.setattr("collector.cli._collect", lambda args: 0)
+
+    assert main([
+        "collect", "--game", "demo",
+        "--plugin-dir", str(first), "--plugin-dir", str(second),
+    ]) == 0
+    assert captured["dev_dirs"] == [first, second]
+
+
+def test_collect_binds_manifest_and_cache_for_plugin_hook(monkeypatch, tmp_path):
+    """插件提供 build_collect_module 时，collect 用清单与缓存目录装配模块。"""
+    from host.settings import Settings
+
+    calls = {}
+    collected = {}
+
+    class FakeModule:
+        """记录装配参数并返回一个替身模块。"""
+
+        def build_collect_module(self, *, index_path, cache_dir, cdn):
+            """记录参数，返回替身。"""
+            calls["args"] = (index_path, cache_dir, cdn)
+            return "bound-module"
+
+    monkeypatch.setattr("collector.cli._ACTIVE_PLUGINS", None)
+    monkeypatch.setattr(
+        "collector.cli.load_settings",
+        lambda: Settings(library_root=str(tmp_path)),
+    )
+    monkeypatch.setattr("collector.cli._plugin_manager", lambda dev_dirs=(): object())
+    monkeypatch.setattr("collector.cli._module", lambda game: FakeModule())
+    monkeypatch.setattr("collector.cli._default_cdn", lambda game, module: "https://cdn")
+    monkeypatch.setattr(
+        "collector.cli.collect", lambda *args, **kwargs: collected.update(kwargs)
+    )
+
+    assert main([
+        "collect", "--game", "demo",
+        "--index", str(tmp_path / "i.json"), "--cache", str(tmp_path / "cache"),
+    ]) == 0
+    assert calls["args"] == (tmp_path / "i.json", tmp_path / "cache", "https://cdn")
+    assert collected["module"] == "bound-module"
+
+
 def test_serve_reports_corrupt_settings_instead_of_falling_back(
     monkeypatch, capsys
 ):

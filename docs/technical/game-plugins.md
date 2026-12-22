@@ -216,6 +216,12 @@ https://github.com/Luo-Lio/liovault-plugins/releases/download/plugins/plugins.js
 python -B -m collector.cli serve --library D:\library --plugin-dir D:\work\liovault-plugin-example
 ```
 
+`index` 与 `collect` 子命令接受同一个 `--plugin-dir`，开发时可以直接用源码插件生成清单、采集资源：
+
+```text
+python -B -m collector.cli collect --game example --library D:\library --plugin-dir D:\work\liovault-plugin-example
+```
+
 参数可重复，每个目录按 `<id>/plugin.json` 发现一款插件。开发插件优先于同 id 的已安装版本，插件页把来源标为「开发目录」，并禁用在线安装与移除。加载器仍会校验清单、入口模块、`game.json` 与观看层目录，清单写错不会静默跳过。
 
 开发插件只在本机自测使用。正式包由维护者签名，私钥不进入任何插件源码仓。

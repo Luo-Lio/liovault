@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import webbrowser
+from collections.abc import Iterable
 from pathlib import Path
 
 from collector.pipeline import (
@@ -161,11 +162,23 @@ def _first_run_interactive() -> bool:
     return core_paths._is_frozen() and sys.stdout is None
 
 
-def _plugin_manager() -> PluginManager:
-    """构造命令行侧插件管理器，激活可写目录里的已安装插件。"""
+def _plugin_manager(dev_dirs: Iterable[str | Path] = ()) -> PluginManager:
+    """构造命令行侧插件管理器，激活可写目录里的已安装插件。
+
+    Args:
+        dev_dirs: 未打包的开发插件仓根目录；与 ``serve --plugin-dir`` 相同，
+            开发目录优先于内置与已安装版本。
+
+    Returns:
+        PluginManager: 已扫描并激活的插件管理器。
+
+    复杂度:
+        时间 O(插件数 × 文件数)，空间 O(插件数)。
+    """
     return PluginManager(
         resource_root() / "games",
         installed_root=writable_root() / "plugins",
+        dev_roots=dev_dirs,
         viewer_root=resource_root() / "viewer",
     )
 
@@ -183,6 +196,14 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     index = sub.add_parser("index")
     index.add_argument("--game", required=True, help="游戏 id;主程序不再内置游戏")
+    index.add_argument(
+        "--plugin-dir",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="DIR",
+        help="加载未打包的插件源码目录，可重复；仅开发用，优先于内置与已安装版本",
+    )
     index.add_argument("--cdn", default=None, help="CDN 根地址;DOTABYSS 官方模式下覆盖默认地址")
     index.add_argument(
         "--offline-snapshot", action="store_true",
@@ -214,6 +235,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     collect_parser = sub.add_parser("collect")
     collect_parser.add_argument("--game", required=True, help="游戏 id;主程序不再内置游戏")
+    collect_parser.add_argument(
+        "--plugin-dir",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="DIR",
+        help="加载未打包的插件源码目录，可重复；仅开发用，优先于内置与已安装版本",
+    )
     collect_parser.add_argument("--cdn", default=None, help="CDN 根地址;DOTABYSS 官方模式下覆盖默认地址")
     collect_parser.add_argument(
         "--offline-snapshot", action="store_true",
@@ -271,10 +300,26 @@ def _parser() -> argparse.ArgumentParser:
     )
     verify = sub.add_parser("verify")
     verify.add_argument("--game", required=True, help="游戏 id;主程序不再内置游戏")
+    verify.add_argument(
+        "--plugin-dir",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="DIR",
+        help="加载未打包的插件源码目录，可重复；仅开发用，优先于内置与已安装版本",
+    )
     verify.add_argument("--library", type=Path, default=None, help=_LIBRARY_HELP)
     verify.add_argument("--full", action="store_true", help="逐字节核对资源 SHA-256")
     prune = sub.add_parser("prune", help="回收旧索引与未被引用的资产:默认只打印计划,--apply 才删除")
     prune.add_argument("--game", required=True, help="游戏 id;主程序不再内置游戏")
+    prune.add_argument(
+        "--plugin-dir",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="DIR",
+        help="加载未打包的插件源码目录，可重复；仅开发用，优先于内置与已安装版本",
+    )
     prune.add_argument("--library", type=Path, default=None, help=_LIBRARY_HELP)
     prune.add_argument(
         "--keep", type=int, default=3,
@@ -649,6 +694,17 @@ def _collect(args: argparse.Namespace) -> int:
         limit = args.limit if args.limit is not None else 1
         quality = args.quality if args.quality is not None else "HighQuality"
         layer = args.layer if args.layer is not None else "general"
+        # 有装配钩子的插件要拿到本次清单与缓存目录,否则派生阶段(章节编译、
+        # 角色名表)拿不到包,库只会留下 seed 的基础资料。
+        builder = optional_capability(module, "build_collect_module")
+        if callable(builder):
+            bound = builder(
+                index_path=args.index or default_index_path(args.game),
+                cache_dir=cache_dir or default_cache_dir(args.game),
+                cdn=cdn,
+            )
+            if bound is not None:
+                module = bound
     groups = [value for values in args.groups for value in values]
     sections = [value for values in args.sections for value in values]
     kinds = [value for values in args.kinds for value in values]
@@ -1299,7 +1355,7 @@ def main(argv=None) -> int:
     global _ACTIVE_PLUGINS
     if args.command != "serve":
         _apply_storage_root_from_settings()
-        _ACTIVE_PLUGINS = _plugin_manager()
+        _ACTIVE_PLUGINS = _plugin_manager(getattr(args, "plugin_dir", ()) or ())
     if args.command == "migrate-library" and not args.to_flat:
         if args.library_root is None:
             parser.error("旧派生目录迁移必须指定 --library-root")

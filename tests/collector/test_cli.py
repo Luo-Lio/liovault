@@ -156,7 +156,7 @@ def _subcommand_help(capsys, argv: list[str]) -> str:
 
 def test_migrate_library_to_flat_requires_explicit_game(tmp_path, capsys, monkeypatch):
     """活树迁移必须显式提供插件游戏 ID。"""
-    monkeypatch.setattr(cli, "_plugin_manager", lambda: None)
+    monkeypatch.setattr(cli, "_plugin_manager", lambda dev_dirs=(): None)
     help_text = _subcommand_help(capsys, ["migrate-library", "--help"])
     assert "--to-flat 时必填" in help_text
 
