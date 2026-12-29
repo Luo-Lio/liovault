@@ -142,7 +142,7 @@ android -> viewer 静态文件和 host HTTP 契约
 
 各插件的播放页在地址带 `?debug=1` 时显示指令侧栏。TSKX 由共享 `viewer/app/core/adv-player.js` 的 `seek(index)` 静默重放，DOTABYSS 由插件内的调试模块把命令行换算成对白序号后调用 `engine.seek`。流畅模式共用 `viewer/app/core/playback-settings.js`，状态存 `localStorage` 的 `cg-smooth`；TSKX 降低 Spine 画布像素比例，DOTABYSS 降低 Live2D 像素预算并关闭泛光与色差。
 
-TSKX 的播放进度、句数统计与拖拽跳转只覆盖当前这一集：`viewer/app/core/story-start.js` 的 `playerStartIndex` 给出集起点，`playerEpisodeRange` 给出从集起点到首个 `endscenario`（不含）的半开区间；`seek(index)` 仍接收整章绝对下标。播放器起播语音与 BGM 分段音轨时，失败和结束回调都会核对对应音轨是否仍是当前音轨，避免 seek、换曲或销毁后旧回调改动状态或重新拉起循环音。
+TSKX 的播放进度、句数统计与拖拽跳转只覆盖当前这一集：`viewer/app/core/story-start.js` 的 `playerStartIndex` 给出集起点，`playerEpisodeRange` 给出从集起点到首个 `endscenario`（不含）的半开区间；`seek(index)` 仍接收整章绝对下标。同章出现重复 label 时按 `endscenario` 分段计数定位，匹配不上或没有可用 label 时改走标题卡与分段兜底，往回找 `bg` 也不跨过上一集的 `endscenario`。播放器起播语音与 BGM 分段音轨时，失败和结束回调都会核对对应音轨是否仍是当前音轨，避免 seek、换曲或销毁后旧回调改动状态或重新拉起循环音。
 
 ## 第三方运行时
 

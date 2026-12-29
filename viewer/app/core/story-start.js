@@ -26,13 +26,32 @@ const ENDING_CLEANUP_OPS = new Set([
  * @param {number} [episodeIndex=0] - 单集在章节里的序号，用于没有 label/标题卡的追加集。
  * @returns {number} 指令下标；0 表示从章首开始。
  */
-export function playerStartIndex(program, episode, episodeIndex = 0) {
+export function playerStartIndex(program, episode, episodeIndex = 0, options = {}) {
   const list = program && Array.isArray(program.instructions) ? program.instructions : []
   const label = String(episode?.label ?? '').trim().toLowerCase()
-  if (label) {
+  // 同一章里有另一集共用同一个 label 时（官方元数据错位，例如主线第♥话写成第０话的
+  // label），不能按 label 定位，否则会永远落到第一章那一集；改走标题卡或分段兜底。
+  const episodes = Array.isArray(options?.episodes) ? options.episodes : []
+  const labelDuplicated = Boolean(label) && episodes.filter(
+    (item) => String(item?.label ?? '').trim().toLowerCase() === label,
+  ).length > 1
+  if (label && !labelDuplicated) {
+    const matches = []
     for (let index = 0; index < list.length; index += 1) {
       const instruction = list[index]
-      if (instruction?.op === 'label' && String((instruction.args ?? [])[0] ?? '').trim().toLowerCase() === label) return index
+      if (instruction?.op === 'label' && String((instruction.args ?? [])[0] ?? '').trim().toLowerCase() === label) matches.push(index)
+    }
+    if (matches.length === 1) return matches[0]
+    if (matches.length > 1) {
+      const ordinalIndex = Number.isInteger(episodeIndex) && episodeIndex >= 0 ? episodeIndex : 0
+      const matched = matches.find((index) => {
+        let endings = 0
+        for (let prior = 0; prior < index; prior += 1) {
+          if (list[prior]?.op === 'endscenario') endings += 1
+        }
+        return endings === ordinalIndex
+      })
+      if (matched !== undefined) return matched
     }
   }
 
@@ -55,8 +74,11 @@ export function playerStartIndex(program, episode, episodeIndex = 0) {
       if (scenarioNo && cardScenario && scenarioNo !== cardScenario) continue
       if (cardTitle !== title) continue
       // 标题卡前的 bg 才是这一集的场景入口；只从标题卡开始会把背景留成上一集。
+      // 往回找不能跨过上一集的结束边界或 label，否则没有 bg 的集会落进上一集。
       for (let back = index - 1; back >= 0; back -= 1) {
-        if (list[back]?.op === 'bg') return back
+        const op = list[back]?.op
+        if (op === 'bg') return back
+        if (op === 'endscenario') break
       }
       return index
     }
@@ -98,10 +120,12 @@ export function playerStartIndex(program, episode, episodeIndex = 0) {
     if (!list[index] || list[index].op !== 'sprite') continue
     let start = index
     for (let back = index - 1; back >= 0; back -= 1) {
-      if (list[back]?.op === 'bg') {
+      const op = list[back]?.op
+      if (op === 'bg') {
         start = back
         break
       }
+      if (op === 'endscenario') break
     }
     if (![...starts].some((existing) => Math.abs(existing - start) <= 2)) starts.add(start)
   }

@@ -42,6 +42,41 @@ test('起点:标题卡命中时退到紧邻的前一个 bg，背景不留上一�
   assert.equal(playerStartIndex(program(list), { title: '第二集' }), 2)
 })
 
+test('起点:标题卡回找 bg 不跨过上一集 endscenario 与 label', () => {
+  const list = [
+    instruction('bg', ['bg_1']),
+    instruction('text', ['', '第一集']),
+    instruction('endscenario'),
+    instruction('zoomcamera', ['SpriteCamera', '1']),
+    instruction('wait', [1]),
+    instruction('sprite', ['Title', '', 'Title', '', '', '', '', '', '', '', '', '', '第2話,第二集,P']),
+    instruction('text', ['', '第二集']),
+    instruction('endscenario'),
+    instruction('label', ['episode-3']),
+    instruction('sprite', ['Title', '', 'Title', '', '', '', '', '', '', '', '', '', '第3話,第三集,P']),
+  ]
+  assert.equal(playerStartIndex(program(list), { title: '第二集' }), 5)
+  assert.equal(playerStartIndex(program(list), { title: '第三集' }), 9)
+})
+
+test('起点:同一 label 多次出现时按集序号选对应分段，选不到继续兜底', () => {
+  const list = [
+    instruction('label', ['main20100']),
+    instruction('text', ['', '第0话']),
+    instruction('endscenario'),
+    instruction('label', ['main20101']),
+    instruction('text', ['', '第1话']),
+    instruction('endscenario'),
+    instruction('label', ['main20112']),
+    instruction('text', ['', '第♥话']),
+    instruction('endscenario'),
+  ]
+  const episodes = [{ label: 'main20100' }, { label: 'main20101' }, { label: 'main20100' }]
+  assert.equal(playerStartIndex(program(list), { label: 'main20100' }, 0, { episodes }), 0)
+  assert.equal(playerStartIndex(program(list), { label: 'main20100' }, 2, { episodes }), 6)
+  assert.equal(playerStartIndex(program(list), { label: 'main20101' }, 1, { episodes }), 3)
+})
+
 test('起点:标题卡前没有 bg 时从标题卡本身开始', () => {
   const list = [instruction('text', ['', '开头']), instruction('sprite', ['Title', '', 'Title', '', '', '', '', '', '', '', '', '', '第2話,第二集,P'])]
   assert.equal(playerStartIndex(program(list), { title: '第二集' }), 1)
