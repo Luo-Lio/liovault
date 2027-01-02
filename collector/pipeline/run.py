@@ -173,7 +173,6 @@ def _collect_unlocked(
         )
         old = generation_plan.old
         full_rebuild = generation_plan.full_rebuild
-        source_changed = generation_plan.source_changed
         if generation_plan.dropped_missing:
             _notify(
                 on_progress,
@@ -297,17 +296,17 @@ def _collect_unlocked(
         _raise_if_cancelled(should_cancel)
         writer.commit(index, report=report)
         writer.materialize_derived()
-        # 增量观看清单只对写入时的基础代际有效。整代重建或资源版本变化后,
-        # 旧增量必须丢弃;普通增量任务发布新索引时则把代际号跟过去。
-        overlay_path: Path | None = None
-        if old is not None:
-            overlay_path = _view_overlay_path(root, game_id)
-            if full_rebuild or source_changed or _is_full_scope(scope):
-                with contextlib.suppress(OSError):
-                    overlay_path.unlink(missing_ok=True)
-                overlay_path = None
-            else:
-                _retarget_view_overlay(root, game_id, old.generation, index.generation)
+        # 增量观看清单只对写入时的基础代际有效。整代重建或全范围采集会把
+        # 清单里的可寻址条目重新并入基础索引,旧清单随之丢弃;其余增量发布
+        # (包括官方资源版本变化但沿用旧条目的更新)必须把代际号跟过去,否则
+        # 用户按需下载的立绘、语音等会在下次升版时凭空消失。
+        overlay_path = _view_overlay_path(root, game_id)
+        if full_rebuild or _is_full_scope(scope):
+            with contextlib.suppress(OSError):
+                overlay_path.unlink(missing_ok=True)
+            overlay_path = None
+        elif old is not None:
+            _retarget_view_overlay(root, game_id, old.generation, index.generation)
         partial_note = (
             f"；{len(download_failures)} 个包下载失败，相关条目沿用上一代"
             if download_failures else ""

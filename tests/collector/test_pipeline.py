@@ -2,6 +2,7 @@ import json
 import threading
 import time
 import urllib.error
+from types import SimpleNamespace
 
 import pytest
 
@@ -408,6 +409,16 @@ def _manifest_file(tmp_path, version="v1", bundle="a59fd3ab5360513b101628067483d
     p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     return p
 
+def _strict_manifest(tmp_path, **kwargs):
+    """构造严格源身份清单(带 source_mode 与 64 位 catalog_hash)。"""
+    path = _manifest_file(tmp_path, **kwargs)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["source_mode"] = "official_cdn"
+    doc["catalog_hash"] = "0" * 64
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
 def _seed_generation(lib, version="v1"):
     d = lib / "generations" / "tskx" / "g0001"
     d.mkdir(parents=True)
@@ -417,6 +428,31 @@ def _seed_generation(lib, version="v1"):
     manifest.write_manifest_atomic(lib, __import__("core.library.schema", fromlist=["x"]).Manifest(
         1, "0.0.1", "t", [__import__("core.library.schema", fromlist=["x"]).ManifestGame(
             "tskx", "g0001", "generations/tskx/g0001", version, 0, True)]))
+
+
+def _seed_flat_generation(lib, version="v1"):
+    """现行布局:游戏根固定在 ``<lib>/<game>``,索引在 ``index/`` 下。"""
+    game_dir = lib / "tskx"
+    (game_dir / "index").mkdir(parents=True)
+    (game_dir / "index" / "g0001.json").write_text(
+        json.dumps({
+            "schema": 1, "game": "tskx", "generation": "g0001",
+            "source": {"asset_version": version, "catalog_hash": "h"},
+            "entries": [],
+        }),
+        encoding="utf-8",
+    )
+    schema_module = __import__("core.library.schema", fromlist=["x"])
+    manifest.write_manifest_atomic(
+        lib,
+        schema_module.Manifest(
+            1, "0.0.1", "t",
+            [schema_module.ManifestGame(
+                "tskx", "g0001", "tskx", version, 0, True,
+                index="tskx/index/g0001.json",
+            )],
+        ),
+    )
 
 def test_missing_index_raises(tmp_path):
     with pytest.raises(IndexMissing):
@@ -1006,6 +1042,64 @@ def test_view_overlay_retargets_only_matching_generation(tmp_path):
     assert _read_view_overlay(_view_overlay_path(lib, "tskx"), "tskx", "g0002")
     _retarget_view_overlay(lib, "tskx", "g0001", "g0003")
     assert _read_view_overlay(_view_overlay_path(lib, "tskx"), "tskx", "g0002")
+
+
+def test_source_change_incremental_keeps_view_overlay(tmp_path):
+    """升版但沿用旧条目的增量发布保留增量清单并改写代际号。"""
+    lib = tmp_path / "lib"
+    _seed_flat_generation(lib, "v1")
+    entry = IndexEntry(
+        KNOWN_KEY, "chara", KNOWN_GROUP, [], [LibraryFile("assets/chara/aa/a.png", "texture", 1, "a")],
+        [], [], True, {}, [],
+    )
+    patch = {"stories": [{"key": "s1", "playable": True}]}
+    _write_view_overlay(lib, "tskx", "g0001", [entry], catalog=patch)
+    module = SimpleNamespace(
+        classify=lambda key: None,
+        require_complete_source_identity=True,
+        full_rebuild_on_source_change=False,
+    )
+
+    index = collect(
+        lib, "tskx", Scope(prefixes=("Assets/NoSuchPrefix/",)),
+        "https://example.invalid/", tmp_path / "cache",
+        _strict_manifest(tmp_path, version="v2"), opener=Boom(),
+        report_path=tmp_path / "coverage.json", allow_version_change=True,
+        module=module,
+    )
+
+    assert index.generation == "g0002"
+    document = json.loads(_view_overlay_path(lib, "tskx").read_text(encoding="utf-8"))
+    assert document["generation"] == "g0002"
+    assert [row["key"] for row in document["entries"]] == [KNOWN_KEY]
+    assert document["catalog"] == patch
+
+
+def test_full_scope_collect_drops_view_overlay(tmp_path):
+    """全范围采集会把条目收进基础索引,旧的增量清单随之丢弃。"""
+    lib = tmp_path / "lib"
+    _seed_flat_generation(lib, "v1")
+    entry = IndexEntry(
+        KNOWN_KEY, "chara", KNOWN_GROUP, [], [LibraryFile("assets/chara/aa/a.png", "texture", 1, "a")],
+        [], [], True, {}, [],
+    )
+    _write_view_overlay(lib, "tskx", "g0001", [entry])
+    module = SimpleNamespace(
+        classify=lambda key: None,
+        require_complete_source_identity=True,
+        full_rebuild_on_source_change=False,
+    )
+
+    index = collect(
+        lib, "tskx", Scope(quality="all", layer="all"),
+        "https://example.invalid/", tmp_path / "cache",
+        _strict_manifest(tmp_path, version="v2", keys=[]), opener=Boom(),
+        report_path=tmp_path / "coverage.json", allow_version_change=True,
+        module=module,
+    )
+
+    assert index.generation == "g0002"
+    assert not _view_overlay_path(lib, "tskx").exists()
 
 
 def test_overlay_collect_requires_active_generation(tmp_path, offline_deps):

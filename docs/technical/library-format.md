@@ -69,7 +69,7 @@ DOTABYSS 的 `derived/catalog.json` 里，`roster` 行除主数据登记的 `ski
 - `<game>/derived/view/bookvoices.json`：图鉴语音（`Sound/Voice/<单位>/`），按单位登记语音 ID 与落盘路径，角色详情打开时才取。
 - `<game>/derived/view/audio.json`：全部语音的文件主干名与落盘路径，开始播放剧情时才取。
 - `<game>/derived/view/availability.json`：目前只由 TSKX 生成，记录官方下载清单里每个单位可下载的 `sprite`、`cutin`、`anim`、`voice`、`story` 类别。它只说明官方是否提供，不代表本机已下载；文件缺失时观看层退回本机索引判断。字段与生成规则见 [TSKX 插件仓文档](https://github.com/Luo-Lio/liovault-plugin-tskx/blob/main/docs/game.md)。
-- `<game>/derived/view/overlay.json`：按需下载的增量观看清单，带 `schema`、`game`、`generation`、`entries`，可选 `catalog`。条目字段与精简索引相同，同一 key 多次下载按文件路径合并，不覆盖先前导出的其它文件。`catalog` 是相对基础 `catalog.json` 的补丁：`stories` 按 `key`、`characters` 与 `roster` 按 `id`、`live2d` 按模型 id 合并，`ui` 整份替换；补丁只列有变化的行，条目引用的派生文档必须同时出现在 `entries` 或基础目录已存在。它不是 manifest 的一部分，不改变代际号；观看层在精简索引上按 key 覆盖并合并文件，再把补丁叠加到基础目录后统一校验，补丁损坏时退回基础目录。整代重建或资源来源变化时删除，普通增量任务发布新代际时改写 `generation` 并保留补丁；文件存在期间旧代际回收暂停，避免删除尚未进入基础索引的素材。
+- `<game>/derived/view/overlay.json`：按需下载的增量观看清单，带 `schema`、`game`、`generation`、`entries`，可选 `catalog`。条目字段与精简索引相同，同一 key 多次下载按文件路径合并，不覆盖先前导出的其它文件。`catalog` 是相对基础 `catalog.json` 的补丁：`stories` 按 `key`、`characters` 与 `roster` 按 `id`、`live2d` 按模型 id 合并，`ui` 整份替换；补丁只列有变化的行，条目引用的派生文档必须同时出现在 `entries` 或基础目录已存在。它不是 manifest 的一部分，不改变代际号；观看层在精简索引上按 key 覆盖并合并文件，再把补丁叠加到基础目录后统一校验，补丁损坏时退回基础目录。整代重建或全范围采集时删除；其余增量发布（包括官方资源版本变化、但旧条目仍并入新代际的更新）改写 `generation` 并保留补丁，不会因资源版本变化丢弃按需下载的条目；文件存在期间旧代际回收暂停，避免删除尚未进入基础索引的素材。
 
 按需下载的素材直接写进活动游戏树，只登记在增量观看清单里；这些文件在下次整代重建时由正常采集重新纳入索引。
 
